@@ -1,6 +1,6 @@
 # tilework (development version)
 
-## Window reads in tileApply (1.0.0.9003)
+## Window reads in tileApply (1.0.0.9004)
 
 * `tileApply()` on a `tileGroup` gains `merge_read = TRUE` (with `batch_size`): each group is read in one window and `FUN` is called on batches of tiles cut from it (`FUN(tiles_x, tiles_y, .I, .TILE, ...)`), with the usual parallel backends, worker reopening, setup and logging. A `SpatVector` `y` gives label tiles on the grid of `x`. A `token` passes in-memory data as is (sequential plans). Use it with `blockGroup()`.
 
