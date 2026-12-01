@@ -207,18 +207,9 @@ blockGroup <- function(tiles, block = 2048L, raster = NULL) {
 #' @export
 groupBounds <- function(x, raster = NULL) {
     checkmate::assert_class(x, "tileGroup")
-    tp <- x@tp
-    b <- tileBounds(tp, raster = raster)
-    groups <- lapply(x@groups, function(g) {
-        if (.is_ij_group(g)) {
-            ij <- expand.grid(g[[2L]], g[[1L]]) # j/i switch: row-major
-            .ij_to_tile_idx(tp, ij$Var2, ij$Var1)
-        } else {
-            g
-        }
-    })
-    nms <- names(x@groups) %||% paste0("group_", seq_along(groups))
-    names(groups) <- nms
+    b <- tileBounds(x@tp, raster = raster)
+    groups <- lapply(seq_along(x@groups), function(g) .group_tile_idx(x, g))
+    names(groups) <- names(x@groups) %||% paste0("group_", seq_along(groups))
     .union_bounds(b, groups)
 }
 

@@ -293,3 +293,104 @@ describe("getBoundedData masks", {
         expect_error(getBoundedData(pv, b, template = r), "field")
     })
 })
+
+describe("tileApply(merge_read = TRUE)", {
+    old <- options(tilework.warn_sequential = FALSE)
+    on.exit(options(old), add = TRUE)
+    set.seed(3)
+    r <- terra::rast(nrows = 60, ncols = 80, nlyrs = 3, ext = c(0, 80, 0, 60),
+        vals = sample.int(254L, 60 * 80 * 3, replace = TRUE))
+    names(r) <- c("a", "b", "c")
+    fr <- tempfile(fileext = ".tif")
+    terra::writeRaster(r, fr, datatype = "INT1U")
+    rf <- terra::rast(fr)
+    xy <- cbind(c(2, 15.5, 40, 41, 79, 60, 33), c(1, 30, 30.2, 31, 59, 12, 50))
+    tp <- pointTilePlan(input = "spatial", output = "pixel")
+    tp$coords <- xy
+    tp$width <- 7
+    tg <- blockGroup(tp, block = 30, raster = rf)
+    b <- tileBounds(tp, raster = rf)
+    polys <- terra::buffer(terra::vect(xy, crs = ""), 2)
+    polys$id <- seq_len(nrow(xy))
+
+    # one layer at a time: terra's r[[c(3, 1, 3)]] does not read repeats
+    ref_tile <- function(i, lyr = 1:3) {
+        a <- lapply(lyr, function(l) getBoundedData(rf[[l]], b[i, ],
+            extend = TRUE, fill = 0L, as = "array"))
+        array(unlist(a), c(dim(a[[1L]])[1:2], length(lyr)))
+    }
+
+    test_that("tiles equal per-tile reads, batched, with .I and .TILE", {
+        res <- tileApply(rf, tiles = tg, merge_read = TRUE, batch_size = 2L,
+            get_params_x = list(lyr = c(3, 1, 3), fill = 0L), simplify = TRUE,
+            FUN = function(tl, .I, .TILE) list(i = .I, t = tl, b = .TILE))
+        expect_true(all(lengths(lapply(res, `[[`, "i")) <= 2L))
+        seen <- unlist(lapply(res, `[[`, "i"))
+        expect_setequal(seen, seq_len(nrow(xy)))
+        for (bt in res) {
+            expect_equal(bt$b, b[bt$i, , drop = FALSE])
+            for (k in seq_along(bt$i)) {
+                expect_equal(bt$t[k, , , ], ref_tile(bt$i[k], c(3, 1, 3)),
+                    ignore_attr = TRUE)
+            }
+        }
+    })
+
+    test_that("y polygons give label tiles on the grid of x", {
+        fv <- tempfile(fileext = ".gpkg")
+        on.exit(unlink(fv), add = TRUE)
+        terra::writeVector(polys, fv)
+        res <- tileApply(rf, terra::vect(fv), tiles = tg, merge_read = TRUE,
+            get_params_y = list(field = "id"), simplify = TRUE,
+            FUN = function(tl, lab, .I) list(i = .I, lab = lab))
+        for (bt in res) {
+            for (k in seq_along(bt$i)) {
+                ref <- getBoundedData(polys, b[bt$i[k], ], template = rf,
+                    field = "id")
+                expect_equal(bt$lab[k, , ], ref)
+            }
+        }
+    })
+
+    test_that("tokens pass in-memory data (sequential)", {
+        res <- tileApply(as(r, "token"), as(polys, "token"), tiles = tg,
+            merge_read = TRUE, simplify = TRUE,
+            FUN = function(tl, lab, .I) list(i = .I, tl = tl, lab = lab))
+        bt <- res[[1L]]
+        expect_equal(bt$tl[1, , , ],
+            getBoundedData(r, b[bt$i[1], ], extend = TRUE, as = "array"),
+            ignore_attr = TRUE)
+        expect_equal(bt$lab[1, , ],
+            getBoundedData(polys, b[bt$i[1], ], template = r))
+    })
+
+    test_that("checks strategy and bounds", {
+        expect_error(tileApply(rf, tiles = tg, merge_read = TRUE,
+            parallel_strategy = "tiles", FUN = identity), "groups")
+        sp <- tileGroup(spatialTilePlan(ext = c(0, 80, 0, 60), n = 4),
+            groups = list(g = 1:4))
+        expect_error(tileApply(as(r, "token"), tiles = sp, merge_read = TRUE,
+            FUN = identity), "pixel tile bounds")
+    })
+})
+
+test_that("tileGroup keeps parallel_strategy = 'tiles' and runs once", {
+    old <- options(tilework.warn_sequential = FALSE)
+    on.exit(options(old), add = TRUE)
+    r <- terra::rast(nrows = 20, ncols = 20, vals = 1, ext = c(0, 20, 0, 20))
+    f <- tempfile(fileext = ".tif")
+    terra::writeRaster(r, f)
+    tp <- tilePlan("spatial")
+    ext(tp) <- c(0, 20, 0, 20)
+    length(tp) <- 4
+    tg <- tileGroup(tp, groups = list(a = 1:2, b = 3:4))
+    cnt <- new.env()
+    cnt$n <- 0L
+    res <- tileApply(terra::rast(f), tiles = tg, parallel_strategy = "tiles",
+        FUN = function(x) {
+            cnt$n <- cnt$n + 1L
+            1L
+        })
+    expect_identical(cnt$n, 4L)
+    expect_named(res, c("a", "b"))
+})

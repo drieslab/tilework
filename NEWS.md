@@ -9,7 +9,12 @@ Primitives for cutting many fixed-size tiles (e.g. centred on cells) from large 
 * `getBoundedData()` on a `SpatVector` (or a `SpatVectorProxy`) with pixel bounds and a `template` raster rasterises the geometries in that window onto the template's grid: an integer label matrix covering the full bounds.
 * `cutTiles()` cuts equal-sized tiles from such a window into an `n x height x width x layers` array.
 * `blockGroup()` groups the tiles of a plan by the block their centre falls in, as a `tileGroup`, and `groupBounds()` returns each group's union bounds: the window to read for it.
+* `tileApply()` on a `tileGroup` gains `merge_read = TRUE` (with `batch_size`): each group is read in one window and `FUN` is called on batches of tiles cut from it (`FUN(tiles_x, tiles_y, .I, .TILE, ...)`), with the usual parallel backends, worker reopening, setup and logging. A `SpatVector` `y` gives label tiles on the grid of `x`. A `token` passes in-memory data as is (sequential plans). Use it with `blockGroup()`.
 * `dev/bench_window_tiles.R` benchmarks this path against per-tile reads.
+
+### Fixes
+
+* `tileApply()` on a `tileGroup` with a `SpatRaster`, `SpatVector` or file path input now honours `parallel_strategy = "tiles"`. The strategy was dropped while reopening inputs, so these calls always ran with `"groups"` (and the `"tiles"` branch ran the apply a second time). The `"tiles"` strategy also no longer fails with `object 'sjid' not found` when `log = FALSE`.
 
 ## Tile read fixes (1.0.0.9001)
 
