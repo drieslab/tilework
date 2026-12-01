@@ -55,9 +55,9 @@ the current pad.
 \section{spatial and pixel differences}{
 
 \itemize{
-\item Padding for spatial tile plans is added without any further changes.
-\item Padding for pixel tile plans are automatically zeroed out against the top
-left
+\item Padding is added symmetrically on all four sides for both spatial and
+pixel tile plans. Pixel bounds may then fall below 1 or beyond the image
+dimensions; \code{\link[=getBoundedData]{getBoundedData()}} clips them, or fills with \code{extend = TRUE}.
 }
 }
 

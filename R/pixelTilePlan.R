@@ -24,8 +24,10 @@
 #'
 #' @section padding:
 #' `+`/`-` can be used to add or subtract padding to each of the tiles.
-#' Each bound will be expanded by the pad value. Pad values may only be
-#' integer values.
+#' Each bound will be expanded by the pad value on all four sides, so a padded
+#' tile stays centred on the unpadded one. Padded bounds may be below 1 or
+#' beyond `pxdims`; [getBoundedData()] clips them to the image, or fills the
+#' outside part with `extend = TRUE`. Pad values may only be integer values.
 #'
 #' @section previewing tiles:
 #' `plot()` can be used to check the layout of the tiles.
@@ -180,7 +182,7 @@ setMethod("show", signature("pixelTilePlan"), function(object) {
 #' @rdname bracket
 #' @export
 setMethod("[", signature(x = "pixelTilePlan", i = "numeric", j = "numeric", drop = "missing"), function(x, i, j, ...) {
-    callNextMethod(x, i, j, tile_fun = .px_tile_bounds, fun = as.integer, zero = TRUE, ...)
+    callNextMethod(x, i, j, tile_fun = .px_tile_bounds, fun = as.integer, zero = FALSE, ...)
 })
 
 #' @rdname arith
@@ -201,7 +203,7 @@ setMethod("plot", signature("pixelTilePlan", "missing"), function(x, ...) {
 
 #' @rdname centroids
 #' @export
-setMethod("centroids", signature("pixelTilePlan"), function(x, fun = function(x) x, zero = TRUE, ...) {
+setMethod("centroids", signature("pixelTilePlan"), function(x, fun = function(x) x, zero = FALSE, ...) {
     a <- .get_args_list(...)
     a$offset <- c(0, 0)
     do.call(callNextMethod, a)

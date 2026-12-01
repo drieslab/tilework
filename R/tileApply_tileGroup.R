@@ -242,35 +242,14 @@ setMethod(
         ...) {
         param_xy <- match.arg(param_xy, c("x", "y"))
         parallel_strategy <- match.arg(parallel_strategy, c("groups", "tiles"))
-        f <- terra::sources(sig)
-        f <- unique(f)
-        .guard_disk_terra_raster(f)
-        e <- .ext_to_num_vec(ext(sig))
+        spec <- .raster_reopen_spec(sig)
 
-        lyr <- NULL # default
-        dots <- list(...)
-        if (param_xy == "x") {
-            lyr <- dots$get_params_x$lyr %||% lyr
-        } else {
-            lyr <- dots$get_params_y$lyr %||% lyr
-        }
-
-        a <- list(f, tiles, param_xy = param_xy, ...)
+        # `lyr` (in get_params_*) is applied by getTile(<SpatRaster>), not here
+        a <- list(spec$f, tiles, param_xy = param_xy, ...)
         if (parallel_strategy == "tiles") { # tiles par only
-            a$default_get_params <- list(
-                lyr = lyr, # to getTile,SpatRaster
-                prefer = "raster", # to getTile,character
-                ext = e # to getTile,character
-            )
+            a$default_get_params <- .raster_reopen_get_params(spec)
         } else { # groups par only
-            a$default_callback <- function(x) {
-                r <- .terra_read(x[], prefer = "raster") # unwrap and read SpatRaster
-                ext(r) <- e
-                if (!is.null(lyr)) {
-                    r <- r[[lyr]] # layer selection
-                }
-                r
-            }
+            a$default_callback <- .raster_reopen_callback(spec)
         }
 
         do.call(callNextMethod, a)

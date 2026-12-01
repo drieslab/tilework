@@ -16,7 +16,15 @@
 
 \S4method{getTile}{ANY,tilePlan}(x, tiles, i = NULL, j, pad = NULL, sel_params = list(), ...)
 
-\S4method{getTile}{character,tilePlan}(x, tiles, prefer = NULL, ext = NULL, ...)
+\S4method{getTile}{character,tilePlan}(
+  x,
+  tiles,
+  prefer = NULL,
+  ext = NULL,
+  noflip = TRUE,
+  src_lyr = NULL,
+  ...
+)
 
 \S4method{getTile}{SpatRaster,tilePlan}(x, tiles, lyr = NULL, extend = FALSE, fill = NA, ...)
 
@@ -35,7 +43,9 @@
 
 \item{\dots}{additional params to pass to \code{\link[=bracket]{[}} \code{tilePlan} indexing}
 
-\item{i}{\strong{ANY except tileIterator} tile vector index or row index if \code{j} is also provided}
+\item{i}{\strong{ANY except tileIterator} tile vector index or row index if \code{j} is
+also provided. For a \code{tilePlan}, \code{NULL} (default) selects all tiles (all
+rows when \code{j} is given).}
 
 \item{j}{\strong{ANY except tileIterator} tile col index}
 
@@ -50,6 +60,16 @@ Rarely needed; covers internal \code{[} options such as \code{expand_grid}.}
 
 \item{ext}{\strong{\code{SpatRaster} or raster filepath (\code{character}) only} \code{numeric}
 or \code{SpatExtent} (optional) Set an extent before extracting tiles from raster.}
+
+\item{noflip}{\strong{\code{character} filepath only} logical, one per file. Passed to
+\code{\link[terra:rast]{terra::rast()}}; \code{FALSE} reads an image without georeferencing upside
+down, as terra does by default. \code{tileApply()} sets it to match the
+\code{SpatRaster} it reopens.}
+
+\item{src_lyr}{\strong{\code{character} filepath only} integer (optional). Layers of
+the opened file(s) to keep before \code{lyr} is applied. \code{tileApply()} sets it
+when the \code{SpatRaster} it reopens is a subset or reordering of the layers
+of its file(s); \code{lyr} then indexes the layers of that \code{SpatRaster}.}
 
 \item{lyr}{\strong{\code{SpatRaster} only} if provided, which layers/channels to include}
 

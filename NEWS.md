@@ -1,5 +1,16 @@
 # tilework (development version)
 
+## Tile read fixes (1.0.0.9001)
+
+* `getBoundedData()` with a `SpatRaster`, pixel bounds and `extend = TRUE` now fills on the side where the bounds leave the raster. Bounds above the raster were filled below it, and the reverse.
+* `getBoundedData()` with pixel bounds entirely outside a `SpatRaster` no longer errors: with `extend = TRUE` it returns an all-`fill` raster of the requested size on the raster's grid, and with `extend = FALSE` it returns `NULL`.
+* Padding a `pixelTilePlan` now grows each tile by the pad on all four sides. It used to shift the tile instead, so `(pixelTilePlan(c(100, 100), 20, 20) + 3)[2, 2]` gave rows and columns 21 to 46 instead of 18 to 43. Padded bounds may be below 1 or beyond the image, which `getBoundedData()` clips or, with `extend = TRUE`, fills. `centroids()` of a padded `pixelTilePlan` no longer move with the pad.
+* `tileApply()` with a `tileIterator` or `tileGroup` applies `lyr` (from `get_params_x`/`get_params_y`) once. It was applied twice, so `lyr = c(2, 3)` returned one layer and `lyr = 3` failed.
+* `tileApply()` on a `SpatRaster` that is a subset or reordering of its file's layers (e.g. `r[[c(3, 1)]]`) keeps those layers when it reopens the file on workers. It used to read every layer of the file. `lyr` then indexes the layers of that `SpatRaster`.
+* `tileApply()` reopens a `SpatRaster` in the orientation it was opened with: an image without georeferencing opened with terra's default `noflip = FALSE` is no longer reread the other way up. `getTile()` on a file path gains `noflip` and `src_lyr` for this.
+* `getTile()` on a `tilePlan` with `i = NULL` (the default) gets all tiles instead of failing.
+* Spatial-input, pixel-output `pointTilePlan` bounds convert only the requested centre. Building the bounds of all tiles was quadratic in the number of points (100,000 tiles: 130 s, now 2 s).
+
 * `quadtreePlan()` without `tiles` no longer fails when the data's extent has zero width or height (a single point, or points all on one line): it starts from one tile, and a spatial `tilePlan` over such an extent lays its tiles along the other side. Other extents plan as before.
 * Outer edges of the last row and column of a spatial `tilePlan` (also in `as.polygons()` and `intersect()` with a `SpatVector`) are set to the plan extent maximum, so data on the top and right extent edges is included in tiles.
 * `tileApply()` with a `tileIterator` no longer fails with `argument "X" is missing` when the parallel backend has more than one worker.

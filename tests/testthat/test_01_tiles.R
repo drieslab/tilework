@@ -272,8 +272,7 @@ describe("pixelTilePlan", {
         tp_padded <- tp + 5
         padded_tile <- tp_padded[1][[1]]
 
-        # Padded tile should have expanded bounds but zeroed out
-        # (pixel tiles zero out padding effects)
+        # Padded tile bounds grow by the pad on all four sides
         expect_type(padded_tile, "integer")
         expect_length(padded_tile, 4)
 
@@ -286,7 +285,7 @@ describe("pixelTilePlan", {
 
         e1 <- a[1]
         e2 <- b[1]
-        expect_equal(e1[[1]][] + c(0, 10, 0, 10), e2[[1]][])
+        expect_equal(e1[[1]][] + c(-5L, 5L, -5L, 5L), e2[[1]][])
     })
 
     test_that("pixel centroids work correctly", {

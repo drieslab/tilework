@@ -423,28 +423,11 @@ setMethod(
 #' @export
 setMethod("redispatch_tileapply", signature("SpatRaster", "tileIterator"), function(sig, tiles, param_xy, ...) {
     param_xy <- match.arg(param_xy, c("x", "y"))
-    f <- terra::sources(sig)
-    f <- unique(f)
-    .guard_disk_terra_raster(f)
-    e <- .ext_to_num_vec(ext(sig))
+    spec <- .raster_reopen_spec(sig)
 
-    lyr <- NULL # default
-    dots <- list(...)
-    if (param_xy == "x") {
-        lyr <- dots$get_params_x$lyr %||% lyr
-    } else {
-        lyr <- dots$get_params_y$lyr %||% lyr
-    }
-
-    callNextMethod(f, tiles,
-        default_callback = function(x) {
-            r <- .terra_read(x[], prefer = "raster") # unwrap and read SpatRaster
-            ext(r) <- e
-            if (!is.null(lyr)) {
-                r <- r[[lyr]] # layer selection
-            }
-            r
-        },
+    # `lyr` (in get_params_*) is applied by getTile(<SpatRaster>), not here
+    callNextMethod(spec$f, tiles,
+        default_callback = .raster_reopen_callback(spec),
         param_xy = param_xy,
         ...
     )

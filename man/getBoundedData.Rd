@@ -76,6 +76,18 @@ The tile's grid position can be passed via \code{get_params} from \code{\link[=g
 inform which edges are interior.
 }
 
+\section{Pixel bounds outside the raster}{
+
+
+The \code{SpatRaster}, \code{numeric} method takes pixel bounds
+\code{c(col_min, col_max, row_min, row_max)} (1-based, rows counted from the top).
+Bounds may reach past the raster. With \code{extend = TRUE} the result always has
+the requested size, \code{fill} is used where the bounds leave the raster (on the
+side where they leave it), and bounds entirely outside the raster return an
+all-\code{fill} raster on the same grid. With \code{extend = FALSE} only the part
+inside the raster is returned, and bounds entirely outside it return \code{NULL}.
+}
+
 \examples{
 f <- system.file("ex/elev.tif", package = "terra")
 r <- terra::rast(f)

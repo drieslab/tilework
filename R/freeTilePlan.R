@@ -195,15 +195,9 @@ freeTilePlan <- function(...) {
 setMethod(
     "redispatch_tileapply", signature("SpatRaster", "freeTilePlan"),
     function(sig, tiles, ...) {
-        f <- terra::sources(sig)
-        f <- unique(f)
-        .guard_disk_terra_raster(f)
-        e <- .ext_to_num_vec(ext(sig))
-        callNextMethod(f, tiles,
-            default_get_params = list(
-                prefer = "raster",
-                ext    = e
-            ),
+        spec <- .raster_reopen_spec(sig)
+        callNextMethod(spec$f, tiles,
+            default_get_params = .raster_reopen_get_params(spec),
             ...
         )
     }

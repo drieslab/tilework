@@ -384,25 +384,29 @@ setMethod("centroids", signature("pointTilePlan"), function(x, ...) {
 }
 
 # spatial-pixel
+# Converts only the requested centre: converting every coordinate on each call
+# made building all n bounds O(n^2).
 .point_tile_bounds_s2p <- function(x, i, j) {
     .guard_rast_dims(x)
     .guard_ext(x)
 
-    e <- x@extent
-    d <- x@rast_dims
-
-    xres <- (e[2L] - e[1L]) / d[2L]
-    yres <- (e[4L] - e[3L]) / d[1L]
-  
-    col <- floor((x@coords[, 1L] - e[1L]) / xres) + 1L  # x -> col
-    row <- floor((e[4L] - x@coords[, 2L]) / yres) + 1L  # y -> row
-    xymat <- cbind(col, row)
+    xymat <- .point_s2p_centres(x@coords[i, , drop = FALSE], x@extent, x@rast_dims)
 
     .point_tile_bounds_px(
         xymat = xymat,
-        i = i,
+        i = 1L,
         tile_dims = x@tile_dims
     )
+}
+
+# spatial centre coords (n x 2) -> pixel centre (col, row), 1-based from the
+# top left: col = floor((x - xmin) / xres) + 1, row = floor((ymax - y) / yres) + 1
+.point_s2p_centres <- function(coords, e, d) {
+    xres <- (e[2L] - e[1L]) / d[2L]
+    yres <- (e[4L] - e[3L]) / d[1L]
+    col <- floor((coords[, 1L] - e[1L]) / xres) + 1L  # x -> col
+    row <- floor((e[4L] - coords[, 2L]) / yres) + 1L  # y -> row
+    cbind(col, row)
 }
 
 # pixel-spatial
