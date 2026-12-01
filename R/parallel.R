@@ -3,7 +3,8 @@
 #' @family parallel settings
 #' @description
 #' [tileApply()] is parallelized through either [future.apply::future_lapply()]
-#' (default) or [BiocParallel::bplapply()].
+#' (default) or [BiocParallel::bplapply()], or runs sequentially with
+#' [lapply()].
 #'
 #' Additional parameters to control parallelization can be passed as a `list`
 #' through the `parallel_params` argument in `tileApply()` methods.
@@ -11,8 +12,12 @@
 #' @section Parameters:
 #' Available parameters for the `parallel_params` list:
 #'
-#' * `method` - character. Either `"future"` (default) or `"biocparallel"`.
-#'   Which parallelization framework to use. Overrides `setTileworkParMethod()`
+#' * `method` - character. `"future"` (default), `"biocparallel"` or
+#'   `"sequential"`. Which parallelization framework to use. Overrides
+#'   `setTileworkParMethod()`. `"sequential"` runs [lapply()] in the calling
+#'   session whatever the future plan or BPPARAM: no worker setup, no
+#'   serialisation and no packages attached, for functions that cannot run
+#'   on workers (e.g. ones holding a Python model).
 #' * `future_seed` - logical (default = `TRUE`). Passed to the `future.seed`
 #'   parameter in [future.apply::future_lapply()]. Only used when
 #'   `method = "future"`.
@@ -26,8 +31,9 @@
 #' * `"tilework.warn_sequential"` - logical (default = `TRUE`). Whether to
 #'   warn when using parallelization defaults that run sequentially
 #'   (i.e., `future::sequential()` or `BiocParallel::SerialParam()`).
-#' * `"tilework.par_method"` - character (default = `"future"`). Either
-#' `"future"` or `"biocparallel"`. Which parallelization framework to use.
+#' * `"tilework.par_method"` - character (default = `"future"`). One of
+#' `"future"`, `"biocparallel"` or `"sequential"`. Which parallelization
+#' framework to use.
 #' * `"tilework.bpparam"` - a \{BiocParallel\} parameter object. Set this to
 #'   automatically use a specific BPPARAM, analogous to setting a
 #'   [future::plan()] for the \{future\} backend.
@@ -73,11 +79,12 @@ getTileworkParMethod <- function() {
 
 #' @rdname parallel_params
 #' @export
-#' @param method character. Either `"future"` (default) or `"biocparallel"`.
-#'   Which parallelization framework to use.
+#' @param method character. `"future"` (default), `"biocparallel"` or
+#'   `"sequential"`. Which parallelization framework to use.
 #' @returns `setTileworkParMethod` returns `NULL` invisibly
 setTileworkParMethod <- function(method) {
-    method <- match.arg(tolower(method), c("future", "biocparallel"))
+    method <- match.arg(tolower(method), c("future", "biocparallel",
+        "sequential"))
     options("tilework.par_method" = method)
     invisible()
 }
@@ -88,8 +95,10 @@ setTileworkParMethod <- function(method) {
     future_seed = TRUE,
     BPPARAM = NULL,
     ...) {
-    method <- match.arg(tolower(method), c("future", "biocparallel"))
+    method <- match.arg(tolower(method), c("future", "biocparallel",
+        "sequential"))
     save_list <- switch(method,
+        sequential = lapply(X = X, FUN = FUN, ...),
         future = {
             .check_future_parallel_plan()
             future.apply::future_lapply(

@@ -4,6 +4,8 @@
 
 * `tileApply()` on a `tileGroup` gains `merge_read = TRUE` (with `batch_size`): each group is read in one window and `FUN` is called on batches of tiles cut from it (`FUN(tiles_x, tiles_y, .I, .TILE, ...)`), with the usual parallel backends, worker reopening, setup and logging. A `SpatVector` `y` gives label tiles on the grid of `x`. A `token` passes in-memory data as is (sequential plans). Use it with `blockGroup()`.
 
+* Parallel backend `method = "sequential"` (in `parallel_params` or `setTileworkParMethod()`): `lapply()` in the calling session, whatever the future plan. Unlike a sequential future plan it does not serialise globals or attach the packages they come from (which put `future` on the search path, where `future::getExpression()` masks other packages' `getExpression()`).
+
 ### Fixes
 
 * `tileApply()` on a `tileGroup` with a `SpatRaster`, `SpatVector` or file path input now honours `parallel_strategy = "tiles"`. The strategy was dropped while reopening inputs, so these calls always ran with `"groups"` (and the `"tiles"` branch ran the apply a second time). The `"tiles"` strategy also no longer fails with `object 'sjid' not found` when `log = FALSE`.

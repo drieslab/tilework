@@ -394,3 +394,18 @@ test_that("tileGroup keeps parallel_strategy = 'tiles' and runs once", {
     expect_identical(cnt$n, 4L)
     expect_named(res, c("a", "b"))
 })
+
+test_that("method = 'sequential' runs lapply without attaching packages", {
+    r <- terra::rast(nrows = 20, ncols = 20, vals = 1, ext = c(0, 20, 0, 20))
+    tp <- pointTilePlan(input = "spatial", output = "pixel")
+    tp$coords <- cbind(c(5, 15), c(5, 15))
+    tp$width <- 3
+    tg <- blockGroup(tp, block = 10, raster = r)
+    if ("package:future" %in% search()) detach("package:future")
+    expect_silent(res <- tileApply(as(r, "token"), tiles = tg,
+        merge_read = TRUE, simplify = TRUE,
+        parallel_params = list(method = "sequential"),
+        FUN = function(tl, .I) .I))
+    expect_setequal(unlist(res), 1:2)
+    expect_false("package:future" %in% search())
+})
