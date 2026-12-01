@@ -78,11 +78,14 @@ filter accordingly.
 \link{tileApply-plan}, \link{tileApply-group}, \link{tileApply-iterator}
 
 Other tile processing:
+\code{\link[=blockGroup]{blockGroup()}},
+\code{\link[=cutTiles]{cutTiles()}},
 \code{\link[=getBoundedData]{getBoundedData()}},
 \code{\link[=getTile]{getTile()}},
 \code{\link{tileApply-group}},
 \code{\link{tileApply-iterator}},
-\code{\link{tileApply-plan}}
+\code{\link{tileApply-plan}},
+\code{\link[=tileBounds]{tileBounds()}}
 }
 \concept{tile processing}
 \keyword{internal}

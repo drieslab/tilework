@@ -1,5 +1,16 @@
 # tilework (development version)
 
+## Window tiles (1.0.0.9002)
+
+Primitives for cutting many fixed-size tiles (e.g. centred on cells) from large rasters with one read per block of tiles instead of one per tile:
+
+* `tileBounds()` returns the bounds of many tiles as one `n x 4` matrix (padding applied), vectorised for `pointTilePlan` (all `input`/`output` modes) and `pixelTilePlan`. Its `raster` argument supplies the dims and extent a `pointTilePlan` needs to convert between spatial and pixel bounds.
+* `getBoundedData()` on a `SpatRaster` with pixel bounds gains `as = "array"`: the window is read with `terra::readValues()` into a `rows x cols x layers` array, padded with `fill` past the image with `extend = TRUE`, keeping integer storage for integer files.
+* `getBoundedData()` on a `SpatVector` (or a `SpatVectorProxy`) with pixel bounds and a `template` raster rasterises the geometries in that window onto the template's grid: an integer label matrix covering the full bounds.
+* `cutTiles()` cuts equal-sized tiles from such a window into an `n x height x width x layers` array.
+* `blockGroup()` groups the tiles of a plan by the block their centre falls in, as a `tileGroup`, and `groupBounds()` returns each group's union bounds: the window to read for it.
+* `dev/bench_window_tiles.R` benchmarks this path against per-tile reads.
+
 ## Tile read fixes (1.0.0.9001)
 
 * `getBoundedData()` with a `SpatRaster`, pixel bounds and `extend = TRUE` now fills on the side where the bounds leave the raster. Bounds above the raster were filled below it, and the reverse.

@@ -11,3 +11,4 @@ _pkgdown.yml
 ^CLAUDE\.md$
 ^vignettes/articles$
 ^CRAN-SUBMISSION$
+^dev$

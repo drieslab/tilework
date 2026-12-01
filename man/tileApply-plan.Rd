@@ -152,10 +152,13 @@ unlink(outdir, recursive = TRUE)
 \link{tileApply}, \code{\link[=tilePlan]{tilePlan()}}, \link[=spatialTilePlan-class]{spatialTilePlan}, \link[=pixelTilePlan-class]{pixelTilePlan}
 
 Other tile processing:
+\code{\link[=blockGroup]{blockGroup()}},
+\code{\link[=cutTiles]{cutTiles()}},
 \code{\link[=getBoundedData]{getBoundedData()}},
 \code{\link[=getTile]{getTile()}},
 \code{\link[=tileApply]{tileApply()}},
 \code{\link{tileApply-group}},
-\code{\link{tileApply-iterator}}
+\code{\link{tileApply-iterator}},
+\code{\link[=tileBounds]{tileBounds()}}
 }
 \concept{tile processing}

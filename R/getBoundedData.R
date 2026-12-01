@@ -17,7 +17,9 @@
 #'
 #' Depending on the method, different bound types are used. Current expected
 #' patterns are:
-#' - `numeric` of length 4 (xmin, xmax, ymin, ymax)
+#' - `numeric` of length 4: pixel bounds
+#'   `c(col_min, col_max, row_min, row_max)`, 1-based, rows from the top
+#'   (`SpatRaster` and `SpatVector` with a `template`)
 #' - `SpatExtent`
 #'
 #' @section `SpatRaster` snapping:
@@ -53,6 +55,36 @@
 #' @param extend logical (default = `FALSE`) whether to extend tile data to reach
 #' expected tile dimensions
 #' @param fill numeric. if `extend = TRUE`, what value to fill with
+#' @param as **`SpatRaster`, `numeric` only** character. `"SpatRaster"`
+#'   (default) returns a `SpatRaster`; `"array"` reads the window with
+#'   [terra::readValues()] (no crop) and returns a numeric array
+#'   `rows x cols x layers` (row 1 = top of the window), with values identical
+#'   to `terra::as.array(terra::crop(...))`. Storage is integer when terra reads
+#'   integers (integer file datatypes) and `fill` is `NA` or a whole number.
+#'   Bounds partly outside the raster give the in-image part, or with
+#'   `extend = TRUE` the full window filled with `fill` outside the image.
+#'   Bounds entirely outside give `NULL`, or with `extend = TRUE` an all-`fill`
+#'   array. Works with in-memory rasters.
+#' @param template **`SpatVector`/`SpatVectorProxy`, `numeric` only**
+#'   `SpatRaster` whose grid the pixel bounds refer to. Only its extent,
+#'   resolution and CRS are used; it need not hold values.
+#' @param field **`SpatVector`/`SpatVectorProxy`, `numeric` only** character
+#'   (optional). Name of a numeric attribute of `x` to burn in. `NULL`
+#'   (default) burns the index of each geometry in `x` (its row number).
+#'   Required for a `SpatVectorProxy`.
+#' @param background **`SpatVector`/`SpatVectorProxy`, `numeric` only** value
+#'   for pixels not covered by a geometry. Default `0L`.
+#' @section `SpatVector` pixel windows (label masks):
+#'
+#' `getBoundedData(<SpatVector>, <numeric>, template = r)` takes pixel bounds
+#' `c(col_min, col_max, row_min, row_max)` on the grid of `r` and rasterises
+#' the geometries of `x` that intersect that window onto exactly that window
+#' ([terra::rasterize()], a pixel is covered when its centre is inside a
+#' polygon). The result is a matrix `rows x cols` (row 1 = top) covering the
+#' full bounds, also where they reach past `r`: integer when the burned values
+#' are whole numbers (always so with `field = NULL`), double otherwise. Where
+#' geometries overlap, the one later in `x` wins. In-memory `SpatVector`s
+#' work; a `SpatVectorProxy` is queried for the window's extent first.
 #' @section Pixel bounds outside the raster:
 #'
 #' The `SpatRaster`, `numeric` method takes pixel bounds
@@ -72,6 +104,15 @@
 #' extent_selection <- getBoundedData(r, ext(6, 6.5, 49.7, 50))
 #' plot(extent_selection)
 #'
+#' # pixel window as an array, filled past the image edge
+#' a <- getBoundedData(r, c(-4, 5, 1, 10), extend = TRUE, as = "array")
+#' dim(a)
+#'
+#' # label mask of polygons on the same window
+#' v <- terra::vect(system.file("ex/lux.shp", package = "terra"))
+#' m <- getBoundedData(v, c(-4, 5, 1, 10), template = r)
+#' dim(m)
+#'
 #' @seealso [getTile()]
 NULL
 
@@ -79,18 +120,18 @@ NULL
 #' @export
 setMethod(
     "getBoundedData", signature("SpatRaster", "numeric"),
-    function(x, bound, extend = FALSE, fill = NA) {
+    function(x, bound, extend = FALSE, fill = NA,
+        as = c("SpatRaster", "array")) {
         checkmate::assert_numeric(bound, len = 4L, any.missing = FALSE)
         checkmate::assert_flag(extend)
-        b <- c(
-            max(bound[[1L]], 1L),
-            min(bound[[2L]], ncol(x)),
-            max(bound[[3L]], 1L),
-            min(bound[[4L]], nrow(x))
-        )
+        as <- match.arg(as, c("SpatRaster", "array"))
+        if (as == "array") {
+            return(.px_read_array(x, bound, extend = extend, fill = fill))
+        }
+        b <- .px_clamp(bound, dim(x))
 
         # bounds entirely outside the raster: nothing to read
-        if (b[[1L]] > b[[2L]] || b[[3L]] > b[[4L]]) {
+        if (is.null(b)) {
             if (!extend) return(NULL)
             return(.px_fill_rast(x, bound, fill = fill))
         }
@@ -143,25 +184,164 @@ setMethod(
     }
 )
 
+#' @rdname getBoundedData
+#' @export
+setMethod(
+    "getBoundedData", signature("SpatVector", "numeric"),
+    function(x, bound, template, field = NULL, background = 0L) {
+        .vect_label_window(x, bound, template = template, field = field,
+            background = background)
+    }
+)
+
+#' @rdname getBoundedData
+#' @export
+setMethod(
+    "getBoundedData", signature("SpatVectorProxy", "numeric"),
+    function(x, bound, template, field = NULL, background = 0L) {
+        checkmate::assert_class(template, "SpatRaster")
+        if (is.null(field)) {
+            stop("[getBoundedData] a SpatVectorProxy needs `field`: ",
+                "geometry indices are not known before the query",
+                call. = FALSE)
+        }
+        e <- .px_bounds_to_ext(template, bound)
+        sv <- terra::query(x, extent = terra::ext(e))
+        .vect_label_window(sv, bound, template = template, field = field,
+            background = background)
+    }
+)
+
 # helpers ####
+
+# Clamp pixel bounds (col_min, col_max, row_min, row_max) to a raster of
+# dims `d` = c(nrow, ncol, ...). NULL when the bounds miss the raster.
+.px_clamp <- function(bound, d) {
+    b <- c(
+        max(bound[[1L]], 1L),
+        min(bound[[2L]], d[[2L]]),
+        max(bound[[3L]], 1L),
+        min(bound[[4L]], d[[1L]])
+    )
+    if (b[[1L]] > b[[2L]] || b[[3L]] > b[[4L]]) return(NULL)
+    b
+}
+
+# Read pixel bounds of `x` as an array rows x cols x layers (row 1 = top)
+# with terra::readValues() (no crop). Integer storage is kept when terra
+# reads integers (integer file datatypes) and `fill` is NA or whole.
+.px_read_array <- function(x, bound, extend = FALSE, fill = NA) {
+    checkmate::assert_integerish(bound, len = 4L, any.missing = FALSE)
+    checkmate::assert_number(fill, na.ok = TRUE)
+    bound <- as.integer(bound)
+    nl <- terra::nlyr(x)
+    b <- .px_clamp(bound, dim(x))
+
+    v <- NULL
+    if (!is.null(b)) {
+        nr <- b[[4L]] - b[[3L]] + 1L
+        nc <- b[[2L]] - b[[1L]] + 1L
+        terra::readStart(x)
+        on.exit(terra::readStop(x), add = TRUE)
+        v <- terra::readValues(x, row = b[[3L]], nrows = nr, col = b[[1L]],
+            ncols = nc, mat = TRUE)
+        # cells are row-major within the window: cols vary fastest
+        v <- aperm(array(v, c(nc, nr, nl)), c(2L, 1L, 3L))
+    }
+
+    if (!extend) {
+        return(v) # NULL when the bounds miss the raster
+    }
+
+    keep_int <- (is.null(v) || is.integer(v)) &&
+        (is.na(fill) || fill == round(fill))
+    fill <- if (keep_int) as.integer(fill) else as.numeric(fill)
+    if (!is.null(v) && !keep_int) storage.mode(v) <- "double"
+
+    NR <- bound[[4L]] - bound[[3L]] + 1L
+    NC <- bound[[2L]] - bound[[1L]] + 1L
+    if (!is.null(v) && nr == NR && nc == NC) return(v)
+
+    out <- array(fill, c(NR, NC, nl))
+    if (!is.null(v)) {
+        out[b[[3L]] - bound[[3L]] + seq_len(nr),
+            b[[1L]] - bound[[1L]] + seq_len(nc), ] <- v
+    }
+    out
+}
+
+# Spatial extent c(xmin, xmax, ymin, ymax) of pixel bounds `bound`
+# (col_min, col_max, row_min, row_max) on the grid of SpatRaster `x`,
+# including bounds partly or wholly outside `x`.
+.px_bounds_to_ext <- function(x, bound) {
+    e <- .ext_to_num_vec(ext(x))
+    rs <- terra::res(x)
+    c(
+        e[[1L]] + (bound[[1L]] - 1) * rs[[1L]],
+        e[[1L]] + bound[[2L]] * rs[[1L]],
+        e[[4L]] - bound[[4L]] * rs[[2L]],
+        e[[4L]] - (bound[[3L]] - 1) * rs[[2L]]
+    )
+}
 
 # All-`fill` SpatRaster covering pixel bounds `bound`
 # (col_min, col_max, row_min, row_max) on the grid of `x`, including bounds
 # that lie partly or wholly outside `x`.
 .px_fill_rast <- function(x, bound, fill = NA) {
-    e <- .ext_to_num_vec(ext(x))
-    rs <- terra::res(x)
-    nc <- bound[[2L]] - bound[[1L]] + 1L
-    nr <- bound[[4L]] - bound[[3L]] + 1L
+    e <- .px_bounds_to_ext(x, bound)
     out <- terra::rast(
-        nrows = nr, ncols = nc, nlyrs = terra::nlyr(x),
-        xmin = e[[1L]] + (bound[[1L]] - 1) * rs[[1L]],
-        xmax = e[[1L]] + bound[[2L]] * rs[[1L]],
-        ymin = e[[4L]] - bound[[4L]] * rs[[2L]],
-        ymax = e[[4L]] - (bound[[3L]] - 1) * rs[[2L]],
+        nrows = bound[[4L]] - bound[[3L]] + 1L,
+        ncols = bound[[2L]] - bound[[1L]] + 1L,
+        nlyrs = terra::nlyr(x),
+        xmin = e[[1L]], xmax = e[[2L]], ymin = e[[3L]], ymax = e[[4L]],
         crs = terra::crs(x),
         names = names(x)
     )
     terra::values(out) <- fill
     out
+}
+
+# Rasterise the geometries of `x` that intersect pixel bounds `bound` onto
+# exactly that window of the grid of `template` (terra's cell-centre rule).
+# Returns a matrix rows x cols (row 1 = top) covering the full bounds, also
+# where they reach past `template`: `field` values (or the index of the
+# geometry in `x`), `background` elsewhere.
+.vect_label_window <- function(x, bound, template, field = NULL,
+        background = 0L) {
+    checkmate::assert_class(template, "SpatRaster")
+    checkmate::assert_integerish(bound, len = 4L, any.missing = FALSE)
+    checkmate::assert_number(background, na.ok = TRUE)
+    nr <- as.integer(bound[[4L]] - bound[[3L]] + 1L)
+    nc <- as.integer(bound[[2L]] - bound[[1L]] + 1L)
+
+    if (is.null(field)) {
+        vals <- seq_len(nrow(x))
+    } else {
+        checkmate::assert_string(field)
+        if (!field %in% names(x)) {
+            stop("[getBoundedData] field '", field, "' not found in x",
+                call. = FALSE)
+        }
+        vals <- x[[field, drop = TRUE]]
+        if (!is.numeric(vals)) {
+            stop("[getBoundedData] field '", field, "' must be numeric",
+                call. = FALSE)
+        }
+    }
+    as_int <- is.integer(vals) || checkmate::test_integerish(vals)
+    out <- matrix(if (as_int) as.integer(background) else background, nr, nc)
+    if (nrow(x) == 0L) return(out)
+
+    e <- terra::ext(.px_bounds_to_ext(template, bound))
+    # cheap bounding-box prefilter, then the exact intersect test
+    hit <- which(terra::relate(x, e, "intersects")[, 1L])
+    if (length(hit) == 0L) return(out)
+
+    win <- terra::rast(e, nrows = nr, ncols = nc, crs = terra::crs(template))
+    lr <- terra::rasterize(x[hit], win, field = vals[hit],
+        background = background)
+    m <- terra::as.matrix(lr, wide = TRUE)
+    dimnames(m) <- NULL
+    storage.mode(m) <- if (as_int) "integer" else "double"
+    m
 }

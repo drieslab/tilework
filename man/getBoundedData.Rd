@@ -5,13 +5,25 @@
 \alias{getBoundedData,SpatRaster,numeric-method}
 \alias{getBoundedData,SpatRaster,SpatExtent-method}
 \alias{getBoundedData,SpatVectorProxy,SpatExtent-method}
+\alias{getBoundedData,SpatVector,numeric-method}
+\alias{getBoundedData,SpatVectorProxy,numeric-method}
 \title{Get Data Within Bounds}
 \usage{
-\S4method{getBoundedData}{SpatRaster,numeric}(x, bound, extend = FALSE, fill = NA)
+\S4method{getBoundedData}{SpatRaster,numeric}(
+  x,
+  bound,
+  extend = FALSE,
+  fill = NA,
+  as = c("SpatRaster", "array")
+)
 
 \S4method{getBoundedData}{SpatRaster,SpatExtent}(x, bound, extend = FALSE, fill = NA)
 
 \S4method{getBoundedData}{SpatVectorProxy,SpatExtent}(x, bound)
+
+\S4method{getBoundedData}{SpatVector,numeric}(x, bound, template, field = NULL, background = 0L)
+
+\S4method{getBoundedData}{SpatVectorProxy,numeric}(x, bound, template, field = NULL, background = 0L)
 }
 \arguments{
 \item{x}{data}
@@ -22,6 +34,29 @@
 expected tile dimensions}
 
 \item{fill}{numeric. if \code{extend = TRUE}, what value to fill with}
+
+\item{as}{\strong{\code{SpatRaster}, \code{numeric} only} character. \code{"SpatRaster"}
+(default) returns a \code{SpatRaster}; \code{"array"} reads the window with
+\code{\link[terra:readValues]{terra::readValues()}} (no crop) and returns a numeric array
+\verb{rows x cols x layers} (row 1 = top of the window), with values identical
+to \code{terra::as.array(terra::crop(...))}. Storage is integer when terra reads
+integers (integer file datatypes) and \code{fill} is \code{NA} or a whole number.
+Bounds partly outside the raster give the in-image part, or with
+\code{extend = TRUE} the full window filled with \code{fill} outside the image.
+Bounds entirely outside give \code{NULL}, or with \code{extend = TRUE} an all-\code{fill}
+array. Works with in-memory rasters.}
+
+\item{template}{\strong{\code{SpatVector}/\code{SpatVectorProxy}, \code{numeric} only}
+\code{SpatRaster} whose grid the pixel bounds refer to. Only its extent,
+resolution and CRS are used; it need not hold values.}
+
+\item{field}{\strong{\code{SpatVector}/\code{SpatVectorProxy}, \code{numeric} only} character
+(optional). Name of a numeric attribute of \code{x} to burn in. \code{NULL}
+(default) burns the index of each geometry in \code{x} (its row number).
+Required for a \code{SpatVectorProxy}.}
+
+\item{background}{\strong{\code{SpatVector}/\code{SpatVectorProxy}, \code{numeric} only} value
+for pixels not covered by a geometry. Default \code{0L}.}
 }
 \description{
 Subset or otherwise make available only the data that is within the provided
@@ -37,7 +72,9 @@ for its data selection capabilities.
 Depending on the method, different bound types are used. Current expected
 patterns are:
 \itemize{
-\item \code{numeric} of length 4 (xmin, xmax, ymin, ymax)
+\item \code{numeric} of length 4: pixel bounds
+\code{c(col_min, col_max, row_min, row_max)}, 1-based, rows from the top
+(\code{SpatRaster} and \code{SpatVector} with a \code{template})
 \item \code{SpatExtent}
 }
 }
@@ -76,6 +113,20 @@ The tile's grid position can be passed via \code{get_params} from \code{\link[=g
 inform which edges are interior.
 }
 
+\section{\code{SpatVector} pixel windows (label masks)}{
+
+
+\verb{getBoundedData(<SpatVector>, <numeric>, template = r)} takes pixel bounds
+\code{c(col_min, col_max, row_min, row_max)} on the grid of \code{r} and rasterises
+the geometries of \code{x} that intersect that window onto exactly that window
+(\code{\link[terra:rasterize]{terra::rasterize()}}, a pixel is covered when its centre is inside a
+polygon). The result is a matrix \verb{rows x cols} (row 1 = top) covering the
+full bounds, also where they reach past \code{r}: integer when the burned values
+are whole numbers (always so with \code{field = NULL}), double otherwise. Where
+geometries overlap, the one later in \code{x} wins. In-memory \code{SpatVector}s
+work; a \code{SpatVectorProxy} is queried for the window's extent first.
+}
+
 \section{Pixel bounds outside the raster}{
 
 
@@ -98,15 +149,27 @@ plot(pixel_selection)
 extent_selection <- getBoundedData(r, ext(6, 6.5, 49.7, 50))
 plot(extent_selection)
 
+# pixel window as an array, filled past the image edge
+a <- getBoundedData(r, c(-4, 5, 1, 10), extend = TRUE, as = "array")
+dim(a)
+
+# label mask of polygons on the same window
+v <- terra::vect(system.file("ex/lux.shp", package = "terra"))
+m <- getBoundedData(v, c(-4, 5, 1, 10), template = r)
+dim(m)
+
 }
 \seealso{
 \code{\link[=getTile]{getTile()}}
 
 Other tile processing:
+\code{\link[=blockGroup]{blockGroup()}},
+\code{\link[=cutTiles]{cutTiles()}},
 \code{\link[=getTile]{getTile()}},
 \code{\link[=tileApply]{tileApply()}},
 \code{\link{tileApply-group}},
 \code{\link{tileApply-iterator}},
-\code{\link{tileApply-plan}}
+\code{\link{tileApply-plan}},
+\code{\link[=tileBounds]{tileBounds()}}
 }
 \concept{tile processing}
