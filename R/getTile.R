@@ -25,7 +25,9 @@
 #'
 #' @param x data
 #' @param tiles `tile*` object
-#' @param i **ANY except tileIterator** tile vector index or row index if `j` is also provided
+#' @param i **ANY except tileIterator** tile vector index or row index if `j` is
+#'   also provided. For a `tilePlan`, `NULL` (default) selects all tiles (all
+#'   rows when `j` is given).
 #' @param j **ANY except tileIterator** tile col index
 #' @param pad (optional) additional padding to apply before tile retrieval.
 #'   Useful for temporarily increasing padding without affecting `tile*` object.
@@ -79,11 +81,15 @@ setMethod(
 setMethod(
     "getTile", signature("ANY", "tilePlan"),
     function(x, tiles, i = NULL, j, pad = NULL, sel_params = list(), ...) {
-        checkmate::assert_integerish(i)
+        checkmate::assert_integerish(i, null.ok = TRUE)
         checkmate::assert_list(sel_params)
         if (!is.null(pad)) {
             checkmate::assert_numeric(pad)
             tiles <- tiles + pad
+        }
+        if (is.null(i)) {
+            # default: all tiles, or all rows when `j` is given
+            i <- if (missing(j)) seq_len(length(tiles)) else seq_len(nrow(tiles))
         }
         if (missing(j)) {
             bounds_list <- do.call("[", c(list(tiles, i), sel_params))
@@ -101,12 +107,25 @@ setMethod(
 #'   or `SpatExtent` (optional) Set an extent before extracting tiles from raster.
 #' @param prefer **`character` filepath only** character. Hint for file reading
 #' (`"raster"` or `"vector"`). If provided, skips automatic type detection.
+#' @param noflip **`character` filepath only** logical, one per file. Passed to
+#'   [terra::rast()]; `FALSE` reads an image without georeferencing upside
+#'   down, as terra does by default. `tileApply()` sets it to match the
+#'   `SpatRaster` it reopens.
+#' @param src_lyr **`character` filepath only** integer (optional). Layers of
+#'   the opened file(s) to keep before `lyr` is applied. `tileApply()` sets it
+#'   when the `SpatRaster` it reopens is a subset or reordering of the layers
+#'   of its file(s); `lyr` then indexes the layers of that `SpatRaster`.
 #' @export
 setMethod(
     "getTile", signature("character", "tilePlan"),
-    function(x, tiles, prefer = NULL, ext = NULL, ...) {
+    function(x, tiles, prefer = NULL, ext = NULL, noflip = TRUE,
+        src_lyr = NULL, ...) {
         .assert_terra_source(x)
-        x <- .terra_read(x, prefer = prefer)
+        if (!is.null(src_lyr) || !all(noflip)) {
+            x <- .raster_reopen(x, noflip = noflip, src_lyr = src_lyr)
+        } else {
+            x <- .terra_read(x, prefer = prefer)
+        }
         if (!is.null(ext)) ext(x) <- ext
         getTile(x, tiles, ...)
     }

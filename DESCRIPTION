@@ -1,6 +1,6 @@
 Package: tilework
 Title: Extensible Tile Planning and Windowed Parallel Processing
-Version: 1.0.0.9000
+Version: 1.0.0.9005
 Authors@R: c(
 	person(c("Jiaji", "George"), "Chen", email = "thedrieslab@gmail.com",
 		 role = c("aut", "cre"), comment = c(ORCID = "0000-0002-4565-832X")),
@@ -53,6 +53,7 @@ Collate:
     'intersect.R'
     'parallel.R'
     'pixelTilePlan.R'
+    'rasterApply.R'
     'spatialTilePlan.R'
     'tileGroup.R'
     'tileApply.R'
@@ -60,8 +61,10 @@ Collate:
     'tileApply_tileIterator.R'
     'tileApply_tilePlan.R'
     'tileApply_tileSelection.R'
+    'tileBounds.R'
     'tileIterator.R'
     'tileSelection.R'
     'utils-logging.R'
     'utils.R'
+    'windowTiles.R'
 Config/roxygen2/version: 8.0.0

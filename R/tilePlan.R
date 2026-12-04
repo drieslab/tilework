@@ -23,8 +23,9 @@ NULL
 #' c(0, 0).
 #' @param fun (internal) post-processing function used to convert centroids to
 #' expected output. Such as `vect()` for `spatialTilePlan`
-#' @param zero logical. Whether to zero out padding effects. (used by default with
-#' `pixelTilePlan`)
+#' @param zero logical (internal). Whether to shift the centroids by the pad.
+#' Padding is symmetric, so centroids do not move with padding; default
+#' `FALSE`.
 #' @param ... additional params to pass.
 #' @examples
 #' x <- tilePlan()
@@ -121,8 +122,9 @@ NULL
 #' iterator object and ij indices.
 #' @param fun (internal) post-processing function used to convert bounds to
 #' expected output. Such as `ext()` for `spatialTilePlan`
-#' @param zero logical. Whether to zero out padding effects. (used by default with
-#' `pixelTilePlan`)
+#' @param zero logical (internal). Whether to shift the bounds by the pad so the
+#' padded tile starts at the unpadded tile's start. Not used by the built-in
+#' plans.
 #' @param expand_grid logical (internal) whether to use `expand.grid()` on ij
 #' indices.
 #' @param value `ANY` value to set
@@ -192,9 +194,9 @@ setMethod("centroids", signature("tilePlan"), function(x, fun = function(x) x, o
 #'
 #' @section spatial and pixel differences:
 #'
-#' * Padding for spatial tile plans is added without any further changes.
-#' * Padding for pixel tile plans are automatically zeroed out against the top
-#' left
+#' * Padding is added symmetrically on all four sides for both spatial and
+#' pixel tile plans. Pixel bounds may then fall below 1 or beyond the image
+#' dimensions; [getBoundedData()] clips them, or fills with `extend = TRUE`.
 #' @param e1 `tilePlan`
 #' @param e2 `numeric` to add to padding value
 #' @examples

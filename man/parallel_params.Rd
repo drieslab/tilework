@@ -11,8 +11,8 @@ getTileworkParMethod()
 setTileworkParMethod(method)
 }
 \arguments{
-\item{method}{character. Either \code{"future"} (default) or \code{"biocparallel"}.
-Which parallelization framework to use.}
+\item{method}{character. \code{"future"} (default), \code{"biocparallel"} or
+\code{"sequential"}. Which parallelization framework to use.}
 }
 \value{
 \code{getTileworkParMethod} returns \code{character}. The parallelization
@@ -22,7 +22,8 @@ method being used.
 }
 \description{
 \code{\link[=tileApply]{tileApply()}} is parallelized through either \code{\link[future.apply:future_lapply]{future.apply::future_lapply()}}
-(default) or \code{\link[BiocParallel:bplapply]{BiocParallel::bplapply()}}.
+(default) or \code{\link[BiocParallel:bplapply]{BiocParallel::bplapply()}}, or runs sequentially with
+\code{\link[=lapply]{lapply()}}.
 
 Additional parameters to control parallelization can be passed as a \code{list}
 through the \code{parallel_params} argument in \code{tileApply()} methods.
@@ -31,8 +32,12 @@ through the \code{parallel_params} argument in \code{tileApply()} methods.
 
 Available parameters for the \code{parallel_params} list:
 \itemize{
-\item \code{method} - character. Either \code{"future"} (default) or \code{"biocparallel"}.
-Which parallelization framework to use. Overrides \code{setTileworkParMethod()}
+\item \code{method} - character. \code{"future"} (default), \code{"biocparallel"} or
+\code{"sequential"}. Which parallelization framework to use. Overrides
+\code{setTileworkParMethod()}. \code{"sequential"} runs \code{\link[=lapply]{lapply()}} in the calling
+session whatever the future plan or BPPARAM: no worker setup, no
+serialisation and no packages attached, for functions that cannot run
+on workers (e.g. ones holding a Python model).
 \item \code{future_seed} - logical (default = \code{TRUE}). Passed to the \code{future.seed}
 parameter in \code{\link[future.apply:future_lapply]{future.apply::future_lapply()}}. Only used when
 \code{method = "future"}.
@@ -50,8 +55,9 @@ passed in the list and will be forwarded via \code{...}.
 \item \code{"tilework.warn_sequential"} - logical (default = \code{TRUE}). Whether to
 warn when using parallelization defaults that run sequentially
 (i.e., \code{future::sequential()} or \code{BiocParallel::SerialParam()}).
-\item \code{"tilework.par_method"} - character (default = \code{"future"}). Either
-\code{"future"} or \code{"biocparallel"}. Which parallelization framework to use.
+\item \code{"tilework.par_method"} - character (default = \code{"future"}). One of
+\code{"future"}, \code{"biocparallel"} or \code{"sequential"}. Which parallelization
+framework to use.
 \item \code{"tilework.bpparam"} - a \{BiocParallel\} parameter object. Set this to
 automatically use a specific BPPARAM, analogous to setting a
 \code{\link[future:plan]{future::plan()}} for the \{future\} backend.

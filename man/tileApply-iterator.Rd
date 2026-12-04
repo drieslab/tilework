@@ -182,10 +182,13 @@ while (large_iter$has_next) {
 \link{tileApply}, \code{\link[=tileIterator]{tileIterator()}}, \link[=tileIterator-class]{tileIterator}
 
 Other tile processing:
+\code{\link[=blockGroup]{blockGroup()}},
+\code{\link[=cutTiles]{cutTiles()}},
 \code{\link[=getBoundedData]{getBoundedData()}},
 \code{\link[=getTile]{getTile()}},
 \code{\link[=tileApply]{tileApply()}},
 \code{\link{tileApply-group}},
-\code{\link{tileApply-plan}}
+\code{\link{tileApply-plan}},
+\code{\link[=tileBounds]{tileBounds()}}
 }
 \concept{tile processing}

@@ -103,8 +103,8 @@ ranges, not CRS coordinates.
 **Extra slot**: `@pxdims` (numeric[2], `c(nrow, ncol)` of source image).
 
 **`[i]` returns**: `integer[4]` (`c(col_min, col_max, row_min, row_max)`).
-The `zero = TRUE` flag in `.extract_ij_tile()` prevents padded bounds from
-going below pixel 1 (see [Padding]).
+Padded bounds may go below pixel 1 or past `@pxdims`; `getBoundedData()`
+clips them or, with `extend = TRUE`, fills (see [Padding]).
 
 **`$<-` setters**: `$pxdims<-`, `$ncols<-`, `$nrows<-` all trigger
 `initialize()`.
@@ -229,7 +229,7 @@ Subclass dispatch:
 | Class | `tile_fun` | `fun` | `zero` |
 |---|---|---|---|
 | `spatialTilePlan` | `.spat_tile_bounds` | `ext` | `FALSE` |
-| `pixelTilePlan` | `.px_tile_bounds` | `as.integer` | `TRUE` |
+| `pixelTilePlan` | `.px_tile_bounds` | `as.integer` | `FALSE` |
 | `pointTilePlan` | `.point_tile_bounds_*` | `ext` or `as.integer` | `FALSE` |
 | `freeTilePlan` | `.free_tile_bounds` | `ext` | `FALSE` |
 
@@ -245,19 +245,14 @@ computation. A tile with nominal bounds `(xmin, xmax, ymin, ymax)` and
 
 Expands all four sides: `xmin -= p`, `xmax += p`, `ymin -= p`, `ymax += p`.
 
-### `.tile_pad_zero(bounds, pad)` — pixel plans only
+### `.tile_pad_zero(bounds, pad)` — not used by the built-in plans
 
-After `.do_tile_pad()`, a padded pixel tile for the first row/column of a
-raster would produce indices below 1, which is invalid. `.tile_pad_zero()`
-shifts the bounds back so the minimum index is 1, preserving tile size but
-anchoring it to the raster edge:
-
-```
-xmin += p; xmax += p; ymin += p; ymax += p
-```
-
-The result is that edge tiles silently drop the out-of-bounds pad region
-rather than requesting pixels outside the image.
+`.tile_pad_zero()` shifts padded bounds back by the pad
+(`xmin += p; xmax += p; ymin += p; ymax += p`), so a padded tile starts where
+the unpadded tile starts. `pixelTilePlan` used it until 1.0.0.9001, which made
+padding shift tiles instead of growing them symmetrically. Pixel plans now
+pad symmetrically like the others: padded bounds may lie below 1 or past the
+image, and `getBoundedData()` clips them (or fills with `extend = TRUE`).
 
 ---
 

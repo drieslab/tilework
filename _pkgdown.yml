@@ -61,6 +61,9 @@ reference:
       - tileApply-iterator
       - getTile
       - getBoundedData
+      - tileBounds
+      - blockGroup
+      - cutTiles
 
   - title: Parallel Settings
     desc: Configure parallelization backends and logging.

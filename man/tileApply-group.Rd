@@ -20,6 +20,8 @@
   simplify = FALSE,
   parallel_params = list(),
   verbose = NULL,
+  merge_read = FALSE,
+  batch_size = NULL,
   ...
 )
 
@@ -41,6 +43,8 @@
   simplify = FALSE,
   parallel_params = list(),
   verbose = NULL,
+  merge_read = FALSE,
+  batch_size = NULL,
   ...
 )
 }
@@ -77,6 +81,12 @@ Group names will not be retained.}
 
 \item{verbose}{verbosity. \code{TRUE}, \code{FALSE} or \code{"debug"} for more info on
 stack tracing.}
+
+\item{merge_read}{logical (default \code{FALSE}). Read each group in one window
+and call \code{FUN} on batches of tiles. See the Window reads section.}
+
+\item{batch_size}{integer (optional). With \code{merge_read = TRUE}, the maximum
+number of tiles per call of \code{FUN}. \code{NULL} (default): one call per group.}
 
 \item{\dots}{additional params to pass to \code{\link[=bracket]{[}}}
 
@@ -119,6 +129,34 @@ Your \code{FUN} can optionally include these special parameters:
 \item \code{.GROUP} - current group name (character)
 \item \code{.SETUP_OUT} - the output of \code{setup_FUN}
 }
+}
+
+\section{Window reads (\code{merge_read = TRUE})}{
+
+Tiles that lie close together (such as those of a \code{\link[=blockGroup]{blockGroup()}}) can be
+read together: per group, \code{x} is read once over the union of the group's
+tile bounds (\code{getBoundedData(as = "array")}) and its tiles are cut from that
+window in memory with \code{\link[=cutTiles]{cutTiles()}}. \code{FUN} is then called once per batch of
+up to \code{batch_size} tiles instead of once per tile:
+\itemize{
+\item \code{FUN(tiles_x, ...)}: \code{tiles_x} an array \verb{n x height x width x layers}
+(tile \code{k} is \code{tiles_x[k, , , ]}, row 1 at its top).
+\item \code{FUN(tiles_x, tiles_y, ...)} when \code{y} is given: for a \code{SpatVector},
+\code{tiles_y} is an integer label array \verb{n x height x width} rasterised on
+the grid of \code{x} (\code{get_params_y} takes \code{field} and \code{background}, see
+\code{\link[=getBoundedData]{getBoundedData()}}); for a \code{SpatRaster} on the same grid as \code{x}, an array
+like \code{tiles_x}.
+\item \code{.I} is the vector of the batch's tile numbers and \code{.TILE} its matrix of
+pixel bounds (\code{\link[=tileBounds]{tileBounds()}}); \code{.GROUP} and \code{.SETUP_OUT} are as above.
+}
+
+Requires \code{parallel_strategy = "groups"}, a \code{SpatRaster} \code{x} and pixel tile
+bounds (a \code{pixelTilePlan}, or a \code{pointTilePlan} with \code{output = "pixel"}).
+\code{get_params_x} takes \code{lyr} (layers, repeats allowed) and \code{fill} (value past
+the raster's edge). As in the per-tile path, \code{SpatRaster}/\code{SpatVector}
+inputs are reopened from file in each worker. A \link[=token-class]{token} is
+passed as is (wrapped \code{terra} objects are unwrapped in the worker), so
+in-memory data can be used with a sequential plan.
 
 Your \code{setup_FUN} can optionally include these special parameters:
 \itemize{
@@ -172,13 +210,16 @@ results <- tileApply(r,
 str(results)
 }
 \seealso{
-\link{tileApply}, \code{\link[=tileGroup]{tileGroup()}}, \link[=tileGroup-class]{tileGroup}
+\link{tileApply}, \code{\link[=tileGroup]{tileGroup()}}, \link[=tileGroup-class]{tileGroup}, \code{\link[=blockGroup]{blockGroup()}}
 
 Other tile processing:
+\code{\link[=blockGroup]{blockGroup()}},
+\code{\link[=cutTiles]{cutTiles()}},
 \code{\link[=getBoundedData]{getBoundedData()}},
 \code{\link[=getTile]{getTile()}},
 \code{\link[=tileApply]{tileApply()}},
 \code{\link{tileApply-iterator}},
-\code{\link{tileApply-plan}}
+\code{\link{tileApply-plan}},
+\code{\link[=tileBounds]{tileBounds()}}
 }
 \concept{tile processing}

@@ -54,6 +54,98 @@
     do.call(terra::vect, c(list(x), vect_params))
 }
 
+# Describe how a worker can reopen the disk-backed SpatRaster `x` so that it
+# matches `x`:
+#   f       unique source files (passed to workers as the data)
+#   noflip  per file; FALSE where `x` was opened flipped (terra's
+#           `noflip = FALSE` on an image without georeferencing), so the
+#           reopened rows come out in the same order as in `x`
+#   src_lyr layers of the stack read from `f` that make up `x`, in order, or
+#           NULL when `x` is all layers of `f` (a layer subset such as
+#           `r[[c(1, 3)]]` or a reordered stack would otherwise come back as
+#           every layer of the file)
+#   ext     extent of `x` (it may have been overridden)
+.raster_reopen_spec <- function(x) {
+    f <- unique(terra::sources(x))
+    .guard_disk_terra_raster(f)
+
+    src <- terra::sources(x, bands = TRUE) # one row per layer
+    flip_sid <- terra::is.flipped(x) # one per data source (sid)
+    flip_lyr <- if (length(flip_sid) == max(src$sid)) {
+        flip_sid[src$sid]
+    } else {
+        rep(any(flip_sid), nrow(src))
+    }
+    noflip <- !vapply(f, function(u) any(flip_lyr[src$source == u]),
+        logical(1L), USE.NAMES = FALSE)
+
+    nl_file <- vapply(seq_along(f), function(k) {
+        terra::nlyr(.terra_read_raster(f[[k]], list(noflip = noflip[[k]])))
+    }, numeric(1L))
+    offset <- cumsum(c(0, utils::head(nl_file, -1L)))
+    src_lyr <- as.integer(offset[match(src$source, f)] + src$bands)
+    if (identical(src_lyr, seq_len(sum(nl_file)))) src_lyr <- NULL
+
+    list(
+        f = f,
+        noflip = noflip,
+        src_lyr = src_lyr,
+        ext = .ext_to_num_vec(ext(x))
+    )
+}
+
+# Read raster file(s) `f` as described by `.raster_reopen_spec()`.
+.raster_reopen <- function(f, noflip = TRUE, src_lyr = NULL, ext = NULL) {
+    noflip <- rep_len(noflip, length(f))
+    if (length(unique(noflip)) == 1L) {
+        r <- .terra_read_raster(f, list(noflip = noflip[[1L]]))
+    } else {
+        r <- terra::rast(lapply(seq_along(f), function(k) {
+            .terra_read_raster(f[[k]], list(noflip = noflip[[k]]))
+        }))
+    }
+    if (!is.null(src_lyr)) r <- r[[src_lyr]]
+    if (!is.null(ext)) ext(r) <- ext
+    r
+}
+
+# getTile() params that make getTile(<character>) reopen `spec` faithfully.
+# noflip / src_lyr are only included when they differ from the defaults.
+.raster_reopen_get_params <- function(spec) {
+    p <- list(
+        prefer = "raster", # to getTile,character
+        ext = spec$ext # to getTile,character
+    )
+    if (!all(spec$noflip)) p$noflip <- spec$noflip
+    if (!is.null(spec$src_lyr)) p$src_lyr <- spec$src_lyr
+    p
+}
+
+# callback that reopens `spec` in a worker. `lyr` is not applied here: it is
+# a getTile() param and getTile(<SpatRaster>) applies it.
+# The callback only calls {terra}, and its environment holds only `spec`, so
+# it runs on workers whatever {tilework} version they load.
+.raster_reopen_callback <- function(spec) {
+    env <- new.env(parent = baseenv())
+    env$spec <- spec
+    fn <- function(x) {
+        f <- if (isS4(x)) x@data else x # unwrap token
+        noflip <- rep_len(spec$noflip, length(f))
+        if (length(unique(noflip)) == 1L) {
+            r <- terra::rast(f, noflip = noflip[[1L]])
+        } else {
+            r <- terra::rast(lapply(seq_along(f), function(k) {
+                terra::rast(f[[k]], noflip = noflip[[k]])
+            }))
+        }
+        if (!is.null(spec$src_lyr)) r <- r[[spec$src_lyr]]
+        terra::ext(r) <- spec$ext
+        r
+    }
+    environment(fn) <- env
+    fn
+}
+
 # Build a SpatVector of rectangle polygons from an n x 4 bounds matrix
 # (xmin, xmax, ymin, ymax). Each rectangle is a closed 5-point ring.
 # Constructs the 5-column geom matrix (geom, part, x, y, hole) required

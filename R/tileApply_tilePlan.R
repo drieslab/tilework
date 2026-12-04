@@ -257,15 +257,9 @@ setMethod("redispatch_tileapply", signature("SpatVector", "spatialTilePlan"), fu
 #' @rdname redispatch_tileapply
 #' @export
 setMethod("redispatch_tileapply", signature("SpatRaster", "spatialTilePlan"), function(sig, tiles, ...) {
-    f <- terra::sources(sig)
-    f <- unique(f)
-    .guard_disk_terra_raster(f)
-    e <- .ext_to_num_vec(ext(sig))
-    callNextMethod(f, tiles,
-        default_get_params = list(
-            prefer = "raster", # to getTile,character
-            ext = e # to getTile,character
-        ),
+    spec <- .raster_reopen_spec(sig)
+    callNextMethod(spec$f, tiles,
+        default_get_params = .raster_reopen_get_params(spec),
         ...
     )
 })
@@ -273,15 +267,9 @@ setMethod("redispatch_tileapply", signature("SpatRaster", "spatialTilePlan"), fu
 #' @rdname redispatch_tileapply
 #' @export
 setMethod("redispatch_tileapply", signature("SpatRaster", "pixelTilePlan"), function(sig, tiles, ...) {
-    f <- terra::sources(sig)
-    f <- unique(f)
-    .guard_disk_terra_raster(f)
-    e <- .ext_to_num_vec(ext(sig))
-    callNextMethod(f, tiles,
-        default_get_params = list(
-            prefer = "raster", # to getTile,character
-            ext = e # to getTile,character
-        ),
+    spec <- .raster_reopen_spec(sig)
+    callNextMethod(spec$f, tiles,
+        default_get_params = .raster_reopen_get_params(spec),
         ...
     )
 })
@@ -289,15 +277,9 @@ setMethod("redispatch_tileapply", signature("SpatRaster", "pixelTilePlan"), func
 #' @rdname redispatch_tileapply
 #' @export
 setMethod("redispatch_tileapply", signature("SpatRaster", "pointTilePlan"), function(sig, tiles, ...) {
-    f <- terra::sources(sig)
-    f <- unique(f)
-    .guard_disk_terra_raster(f)
-    e <- .ext_to_num_vec(ext(sig))
-    callNextMethod(f, tiles,
-        default_get_params = list(
-            prefer = "raster", # to getTile,character
-            ext = e # to getTile,character
-        ),
+    spec <- .raster_reopen_spec(sig)
+    callNextMethod(spec$f, tiles,
+        default_get_params = .raster_reopen_get_params(spec),
         ...
     )
 })

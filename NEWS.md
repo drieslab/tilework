@@ -1,5 +1,42 @@
 # tilework (development version)
 
+## Raster processing (1.0.0.9005)
+
+* `rasterApply()` runs a chain of pixel operations over a raster out of core and writes the result: one streamed GeoTIFF (`"stream"`, row blocks sized to `memory_gb`) or one GeoTIFF per tile plus a VRT (`"tiles"`, divided among workers through `parallel_params`). The chain is fused (each block is read once and written once), every block gets the chain's halo on all four sides with replicated edges, and ops may request a global statistics pass, so results do not depend on the route, block size or worker count. Statistics from one call can be passed to another to process a second image identically.
+* `pixelOp()` defines an operation (`kernel(v, ctx)` on a pixels x layers block, `shape`, `pad`, optional `stats = list(map, reduce)`, `mem`); `pixelOpLayers()` restricts one to named layers. Ported from the mifr prototype's engine.
+
+## Window reads in tileApply (1.0.0.9004)
+
+* `tileApply()` on a `tileGroup` gains `merge_read = TRUE` (with `batch_size`): each group is read in one window and `FUN` is called on batches of tiles cut from it (`FUN(tiles_x, tiles_y, .I, .TILE, ...)`), with the usual parallel backends, worker reopening, setup and logging. A `SpatVector` `y` gives label tiles on the grid of `x`. A `token` passes in-memory data as is (sequential plans). Use it with `blockGroup()`.
+
+* Parallel backend `method = "sequential"` (in `parallel_params` or `setTileworkParMethod()`): `lapply()` in the calling session, whatever the future plan. Unlike a sequential future plan it does not serialise globals or attach the packages they come from (which put `future` on the search path, where `future::getExpression()` masks other packages' `getExpression()`).
+
+### Fixes
+
+* `tileApply()` on a `tileGroup` with a `SpatRaster`, `SpatVector` or file path input now honours `parallel_strategy = "tiles"`. The strategy was dropped while reopening inputs, so these calls always ran with `"groups"` (and the `"tiles"` branch ran the apply a second time). The `"tiles"` strategy also no longer fails with `object 'sjid' not found` when `log = FALSE`.
+
+## Window tiles (1.0.0.9002)
+
+Primitives for cutting many fixed-size tiles (e.g. centred on cells) from large rasters with one read per block of tiles instead of one per tile:
+
+* `tileBounds()` returns the bounds of many tiles as one `n x 4` matrix (padding applied), vectorised for `pointTilePlan` (all `input`/`output` modes) and `pixelTilePlan`. Its `raster` argument supplies the dims and extent a `pointTilePlan` needs to convert between spatial and pixel bounds.
+* `getBoundedData()` on a `SpatRaster` with pixel bounds gains `as = "array"`: the window is read with `terra::readValues()` into a `rows x cols x layers` array, padded with `fill` past the image with `extend = TRUE`, keeping integer storage for integer files.
+* `getBoundedData()` on a `SpatVector` (or a `SpatVectorProxy`) with pixel bounds and a `template` raster rasterises the geometries in that window onto the template's grid: an integer label matrix covering the full bounds.
+* `cutTiles()` cuts equal-sized tiles from such a window into an `n x height x width x layers` array.
+* `blockGroup()` groups the tiles of a plan by the block their centre falls in, as a `tileGroup`, and `groupBounds()` returns each group's union bounds: the window to read for it.
+* `dev/bench_window_tiles.R` benchmarks this path against per-tile reads.
+
+## Tile read fixes (1.0.0.9001)
+
+* `getBoundedData()` with a `SpatRaster`, pixel bounds and `extend = TRUE` now fills on the side where the bounds leave the raster. Bounds above the raster were filled below it, and the reverse.
+* `getBoundedData()` with pixel bounds entirely outside a `SpatRaster` no longer errors: with `extend = TRUE` it returns an all-`fill` raster of the requested size on the raster's grid, and with `extend = FALSE` it returns `NULL`.
+* Padding a `pixelTilePlan` now grows each tile by the pad on all four sides. It used to shift the tile instead, so `(pixelTilePlan(c(100, 100), 20, 20) + 3)[2, 2]` gave rows and columns 21 to 46 instead of 18 to 43. Padded bounds may be below 1 or beyond the image, which `getBoundedData()` clips or, with `extend = TRUE`, fills. `centroids()` of a padded `pixelTilePlan` no longer move with the pad.
+* `tileApply()` with a `tileIterator` or `tileGroup` applies `lyr` (from `get_params_x`/`get_params_y`) once. It was applied twice, so `lyr = c(2, 3)` returned one layer and `lyr = 3` failed.
+* `tileApply()` on a `SpatRaster` that is a subset or reordering of its file's layers (e.g. `r[[c(3, 1)]]`) keeps those layers when it reopens the file on workers. It used to read every layer of the file. `lyr` then indexes the layers of that `SpatRaster`.
+* `tileApply()` reopens a `SpatRaster` in the orientation it was opened with: an image without georeferencing opened with terra's default `noflip = FALSE` is no longer reread the other way up. `getTile()` on a file path gains `noflip` and `src_lyr` for this.
+* `getTile()` on a `tilePlan` with `i = NULL` (the default) gets all tiles instead of failing.
+* Spatial-input, pixel-output `pointTilePlan` bounds convert only the requested centre. Building the bounds of all tiles was quadratic in the number of points (100,000 tiles: 130 s, now 2 s).
+
 * `quadtreePlan()` without `tiles` no longer fails when the data's extent has zero width or height (a single point, or points all on one line): it starts from one tile, and a spatial `tilePlan` over such an extent lays its tiles along the other side. Other extents plan as before.
 * Outer edges of the last row and column of a spatial `tilePlan` (also in `as.polygons()` and `intersect()` with a `SpatVector`) are set to the plan extent maximum, so data on the top and right extent edges is included in tiles.
 * `tileApply()` with a `tileIterator` no longer fails with `argument "X" is missing` when the parallel backend has more than one worker.

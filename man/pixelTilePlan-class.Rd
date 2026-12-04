@@ -59,8 +59,10 @@ have metadata attached via \code{attr()}. See metadata section below.
 \section{padding}{
 
 \code{+}/\code{-} can be used to add or subtract padding to each of the tiles.
-Each bound will be expanded by the pad value. Pad values may only be
-integer values.
+Each bound will be expanded by the pad value on all four sides, so a padded
+tile stays centred on the unpadded one. Padded bounds may be below 1 or
+beyond \code{pxdims}; \code{\link[=getBoundedData]{getBoundedData()}} clips them to the image, or fills the
+outside part with \code{extend = TRUE}. Pad values may only be integer values.
 }
 
 \section{previewing tiles}{

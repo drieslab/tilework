@@ -25,6 +25,31 @@
 #' - `.GROUP` - current group name (character)
 #' - `.SETUP_OUT` - the output of `setup_FUN`
 #'
+#' @section Window reads (`merge_read = TRUE`):
+#' Tiles that lie close together (such as those of a [blockGroup()]) can be
+#' read together: per group, `x` is read once over the union of the group's
+#' tile bounds (`getBoundedData(as = "array")`) and its tiles are cut from that
+#' window in memory with [cutTiles()]. `FUN` is then called once per batch of
+#' up to `batch_size` tiles instead of once per tile:
+#'
+#' - `FUN(tiles_x, ...)`: `tiles_x` an array `n x height x width x layers`
+#'   (tile `k` is `tiles_x[k, , , ]`, row 1 at its top).
+#' - `FUN(tiles_x, tiles_y, ...)` when `y` is given: for a `SpatVector`,
+#'   `tiles_y` is an integer label array `n x height x width` rasterised on
+#'   the grid of `x` (`get_params_y` takes `field` and `background`, see
+#'   [getBoundedData()]); for a `SpatRaster` on the same grid as `x`, an array
+#'   like `tiles_x`.
+#' - `.I` is the vector of the batch's tile numbers and `.TILE` its matrix of
+#'   pixel bounds ([tileBounds()]); `.GROUP` and `.SETUP_OUT` are as above.
+#'
+#' Requires `parallel_strategy = "groups"`, a `SpatRaster` `x` and pixel tile
+#' bounds (a `pixelTilePlan`, or a `pointTilePlan` with `output = "pixel"`).
+#' `get_params_x` takes `lyr` (layers, repeats allowed) and `fill` (value past
+#' the raster's edge). As in the per-tile path, `SpatRaster`/`SpatVector`
+#' inputs are reopened from file in each worker. A [token][token-class] is
+#' passed as is (wrapped `terra` objects are unwrapped in the worker), so
+#' in-memory data can be used with a sequential plan.
+#'
 #' Your `setup_FUN` can optionally include these special parameters:
 #' - `.GROUP` - current group name (character)
 #' - `.X` - the input `x` object
@@ -57,9 +82,13 @@
 #' @param parallel_params named param list. See [parallel_params]
 #' @param verbose verbosity. `TRUE`, `FALSE` or `"debug"` for more info on
 #'   stack tracing.
+#' @param merge_read logical (default `FALSE`). Read each group in one window
+#'   and call `FUN` on batches of tiles. See the Window reads section.
+#' @param batch_size integer (optional). With `merge_read = TRUE`, the maximum
+#'   number of tiles per call of `FUN`. `NULL` (default): one call per group.
 #' @param \dots additional params to pass to [`[`][bracket]
 #'
-#' @seealso [tileApply], [tileGroup()], [tileGroup-class]
+#' @seealso [tileApply], [tileGroup()], [tileGroup-class], [blockGroup()]
 #'
 #' @examples
 #' f <- system.file("ex/elev.tif", package = "terra")
@@ -125,8 +154,11 @@ setMethod(
         simplify = FALSE,
         parallel_params = list(),
         verbose = NULL,
+        merge_read = FALSE,
+        batch_size = NULL,
         ...) {
         parallel_strategy <- match.arg(parallel_strategy, choices = c("groups", "tiles"))
+        .check_merge_read(merge_read, batch_size, parallel_strategy)
         checkmate::assert_list(get_params_x)
         checkmate::assert_list(parallel_params)
         checkmate::assert_function(FUN)
@@ -138,6 +170,8 @@ setMethod(
         # remove args not used downstream
         a$parallel_strategy <- NULL
         if (parallel_strategy == "tiles") {
+            a$merge_read <- NULL
+            a$batch_size <- NULL
             a$setup_FUN <- NULL
             a$callback_x <- NULL
         }
@@ -170,8 +204,11 @@ setMethod(
         simplify = FALSE,
         parallel_params = list(),
         verbose = NULL,
+        merge_read = FALSE,
+        batch_size = NULL,
         ...) {
         parallel_strategy <- match.arg(parallel_strategy, choices = c("groups", "tiles"))
+        .check_merge_read(merge_read, batch_size, parallel_strategy)
         checkmate::assert_list(get_params_x)
         checkmate::assert_list(get_params_y)
         checkmate::assert_list(parallel_params)
@@ -184,6 +221,8 @@ setMethod(
         # remove args not used downstream
         a$parallel_strategy <- NULL
         if (parallel_strategy == "tiles") {
+            a$merge_read <- NULL
+            a$batch_size <- NULL
             a$setup_FUN <- NULL
             a$callback_x <- NULL
         }
@@ -217,7 +256,7 @@ setMethod(
         f <- unique(f)
         .guard_disk_terra_vector(f)
 
-        a <- list(f, tiles, ...)
+        a <- list(f, tiles, parallel_strategy = parallel_strategy, ...)
         if (parallel_strategy == "tiles") { # tiles par only
             a$default_get_params <- list(
                 prefer = "vector" # to getTile,character
@@ -242,35 +281,15 @@ setMethod(
         ...) {
         param_xy <- match.arg(param_xy, c("x", "y"))
         parallel_strategy <- match.arg(parallel_strategy, c("groups", "tiles"))
-        f <- terra::sources(sig)
-        f <- unique(f)
-        .guard_disk_terra_raster(f)
-        e <- .ext_to_num_vec(ext(sig))
+        spec <- .raster_reopen_spec(sig)
 
-        lyr <- NULL # default
-        dots <- list(...)
-        if (param_xy == "x") {
-            lyr <- dots$get_params_x$lyr %||% lyr
-        } else {
-            lyr <- dots$get_params_y$lyr %||% lyr
-        }
-
-        a <- list(f, tiles, param_xy = param_xy, ...)
+        # `lyr` (in get_params_*) is applied by getTile(<SpatRaster>), not here
+        a <- list(spec$f, tiles, param_xy = param_xy,
+            parallel_strategy = parallel_strategy, ...)
         if (parallel_strategy == "tiles") { # tiles par only
-            a$default_get_params <- list(
-                lyr = lyr, # to getTile,SpatRaster
-                prefer = "raster", # to getTile,character
-                ext = e # to getTile,character
-            )
+            a$default_get_params <- .raster_reopen_get_params(spec)
         } else { # groups par only
-            a$default_callback <- function(x) {
-                r <- .terra_read(x[], prefer = "raster") # unwrap and read SpatRaster
-                ext(r) <- e
-                if (!is.null(lyr)) {
-                    r <- r[[lyr]] # layer selection
-                }
-                r
-            }
+            a$default_callback <- .raster_reopen_callback(spec)
         }
 
         do.call(callNextMethod, a)
@@ -291,12 +310,13 @@ setMethod("redispatch_tileapply", signature("ANY", "tileGroup"), function(
     # to redispatch_tileapply (ANY,ANY) method when callback_* handling is not needed
     parallel_strategy <- match.arg(parallel_strategy, c("groups", "tiles"))
     if (parallel_strategy == "tiles") {
-        callNextMethod(sig, tiles,
+        return(callNextMethod(sig, tiles,
             default_get_params = default_get_params,
             param_xy = param_xy,
+            parallel_strategy = parallel_strategy,
             verbose = verbose,
             ...
-        )
+        ))
     }
 
     checkmate::assert_list(default_get_params)
@@ -306,7 +326,8 @@ setMethod("redispatch_tileapply", signature("ANY", "tileGroup"), function(
     # default is no change
     sig <- as(sig, "token")
     # args list
-    a <- list(tiles = tiles, verbose = verbose, ...)
+    a <- list(tiles = tiles, verbose = verbose,
+        parallel_strategy = parallel_strategy, ...)
 
     .dmsg(.v = verbose, .initial = "  ", plist = list(...))
 
@@ -451,6 +472,7 @@ setMethod("redispatch_tileapply", signature("ANY", "tileGroup"), function(
         p <- progressr::progressor(steps = ngroups)
 
         for (group in names(tiles)) {
+            sjid <- "" # sub-job ID, set when logging
             # logging ---- #
             if (log) {
                 .log_write(conn, sprintf("[group %s] start", group))
@@ -568,7 +590,15 @@ setMethod("redispatch_tileapply", signature("ANY", "tileGroup"), function(
         setup_out = NULL,
         log,
         logconn, # conn opened and closed in calling function
+        merge_read = FALSE,
+        batch_size = NULL,
         ...) {
+    if (merge_read) {
+        return(.process_window_group(x = x, y = y, tiles = tiles,
+            group = group, get_params_x = get_params_x,
+            get_params_y = get_params_y, FUN = FUN, setup_out = setup_out,
+            batch_size = batch_size, log = log, logconn = logconn))
+    }
     tiles$active <- group
     results <- vector("list", length = length(tiles))
 
@@ -619,4 +649,120 @@ setMethod("redispatch_tileapply", signature("ANY", "tileGroup"), function(
     }
 
     results
+}
+
+.check_merge_read <- function(merge_read, batch_size, parallel_strategy) {
+    checkmate::assert_flag(merge_read)
+    checkmate::assert_int(batch_size, lower = 1L, null.ok = TRUE)
+    if (merge_read && parallel_strategy != "groups") {
+        stop("[tileApply] `merge_read = TRUE` needs ",
+            "`parallel_strategy = \"groups\"`", call. = FALSE)
+    }
+    invisible()
+}
+
+# merge_read: read the group's union window of `x` (and `y`) once, then call
+# FUN per batch of tiles cut from it. See the "Window reads" docs section.
+.process_window_group <- function(
+        x, y = NULL, tiles, group,
+        get_params_x = list(),
+        get_params_y = list(),
+        FUN,
+        setup_out = NULL,
+        batch_size = NULL,
+        log,
+        logconn) {
+    x <- .window_source(x)
+    if (!inherits(x, "SpatRaster")) {
+        stop("[tileApply] `merge_read = TRUE` needs a SpatRaster `x`",
+            call. = FALSE)
+    }
+    idx <- .group_tile_idx(tiles, group)
+    if (length(idx) == 0L) return(list())
+    b <- tileBounds(tiles@tp, i = idx, raster = x)
+    if (colnames(b)[[1L]] != "col_min") {
+        stop("[tileApply] `merge_read = TRUE` needs pixel tile bounds ",
+            "(a pixelTilePlan, or a pointTilePlan with output = \"pixel\")",
+            call. = FALSE)
+    }
+    wb <- .union_bounds(b, list(seq_along(idx)))[1L, ]
+
+    # x window: read each needed layer once, then order/repeat them
+    lyr <- get_params_x$lyr
+    pick <- NULL
+    if (!is.null(lyr)) {
+        u <- unique(lyr)
+        x <- x[[u]]
+        pick <- match(lyr, u)
+    }
+    fill_x <- get_params_x$fill %||% NA
+    win_x <- getBoundedData(x, wb, extend = TRUE, fill = fill_x, as = "array")
+    if (!is.null(pick) && !identical(pick, seq_len(dim(win_x)[[3L]]))) {
+        win_x <- win_x[, , pick, drop = FALSE]
+    }
+
+    # y window on the grid of x
+    if (!is.null(y)) {
+        y <- .window_source(y)
+        if (inherits(y, c("SpatVector", "SpatVectorProxy"))) {
+            fill_y <- get_params_y$background %||% 0L
+            win_y <- getBoundedData(y, wb, template = x,
+                field = get_params_y$field, background = fill_y)
+        } else if (inherits(y, "SpatRaster")) {
+            if (!isTRUE(terra::compareGeom(x, y, lyrs = FALSE, crs = FALSE,
+                    stopOnError = FALSE))) {
+                stop("[tileApply] with `merge_read = TRUE` a SpatRaster `y` ",
+                    "must be on the grid of `x`", call. = FALSE)
+            }
+            fill_y <- get_params_y$fill %||% NA
+            win_y <- getBoundedData(y, wb, extend = TRUE, fill = fill_y,
+                as = "array")
+        } else {
+            stop("[tileApply] with `merge_read = TRUE`, `y` must be a ",
+                "SpatVector or SpatRaster", call. = FALSE)
+        }
+    }
+
+    n <- length(idx)
+    bs <- batch_size %||% n
+    starts <- seq(1L, n, by = bs)
+    nf <- names(formals(FUN))
+    res <- vector("list", length(starts))
+    for (s in seq_along(starts)) {
+        k <- starts[[s]]:min(starts[[s]] + bs - 1L, n)
+        bk <- b[k, , drop = FALSE]
+        batch_id <- sprintf("[group %s][batch %d]", group, s)
+        if (log) {
+            .log_write(logconn, sprintf("%s start (%d tiles)", batch_id,
+                length(k)))
+        }
+        a <- list(cutTiles(win_x, wb, bk, fill = fill_x))
+        if (!is.null(y)) a <- c(a, list(cutTiles(win_y, wb, bk, fill = fill_y)))
+        if (".I" %in% nf) a$.I <- idx[k]
+        if (".TILE" %in% nf) a$.TILE <- bk
+        if (".GROUP" %in% nf) a$.GROUP <- group
+        if (".SETUP_OUT" %in% nf) a$.SETUP_OUT <- setup_out
+        res[[s]] <- do.call(FUN, args = a)
+        if (log) .log_write(logconn, sprintf("%s done", batch_id))
+    }
+    res
+}
+
+# data for a window read: unwrap a token and packed terra objects
+.window_source <- function(x) {
+    if (methods::is(x, "token")) x <- x[]
+    if (inherits(x, c("PackedSpatRaster", "PackedSpatVector"))) {
+        x <- terra::unwrap(x)
+    }
+    x
+}
+
+# tile indices (into the plan) of one group of a tileGroup
+.group_tile_idx <- function(tiles, group) {
+    g <- tiles@groups[[group]]
+    if (.is_ij_group(g)) {
+        ij <- expand.grid(g[[2L]], g[[1L]]) # j/i switch: row-major
+        g <- .ij_to_tile_idx(tiles@tp, ij$Var2, ij$Var1)
+    }
+    as.integer(g)
 }

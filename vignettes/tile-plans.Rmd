@@ -107,12 +107,14 @@ length(tp_px)
 plot(tp_px)
 ```
 
-Padding for pixel plans is automatically zeroed against the top-left corner
-so that padded tiles on the first row/column do not produce negative indices.
+Padding grows each pixel tile by the pad on all four sides, so padded tiles
+on the first row/column reach below index 1 (and those on the last
+row/column past the image). `getBoundedData()` clips such bounds to the image,
+or fills the outside part with `extend = TRUE`.
 
 ```{r px-pad}
 tp_px_padded <- tp_px + 5
-tp_px_padded[1]   # first tile: note xmin/ymin are still >= 1
+tp_px_padded[1]   # first tile: xmin/ymin are now below 1
 tp_px[1]          # unpadded for comparison
 ```
 
@@ -359,8 +361,9 @@ constraining the tile plan itself.
 **Padding** handles edge effects for operations that need spatial context
 (convolutions, focal statistics, buffer-based extractions). The pad value
 should be at least as large as the half-width of the operation's kernel or
-buffer radius. For pixel plans, padding is zero-clamped at image edges; for
-spatial plans it extends beyond the plan extent, so shrink the plan extent
+buffer radius. For pixel plans, padded bounds at image edges reach outside
+the image and are clipped on read (or filled with `extend = TRUE`); for
+spatial plans padding also extends beyond the plan extent, so shrink the plan extent
 inward by the pad amount if you want tiles to stay within the data boundary.
 
 ```{r padding-demo, fig.width=5, fig.height=3}

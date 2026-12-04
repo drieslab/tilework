@@ -1,0 +1,187 @@
+# rasterApply(): fused pixel-op chains, out of core. Every route, block size
+# and worker count must give the same pixels as one in-memory block.
+
+.ra_img <- function(H = 37L, W = 53L, nl = 2L, seed = 1L) {
+    set.seed(seed)
+    r <- terra::rast(nrows = H, ncols = W, nlyrs = nl,
+        extent = c(0, W, 0, H), vals = round(runif(H * W * nl) * 1000))
+    names(r) <- c("dapi", "cd3", "cd8")[seq_len(nl)]
+    r
+}
+
+# 3 x 3 box mean, replicated edges (reference implementation on a matrix)
+.box3_ref <- function(m) {
+    H <- nrow(m); W <- ncol(m)
+    p <- m[c(1L, seq_len(H), H), c(1L, seq_len(W), W)]
+    out <- m
+    for (i in seq_len(H)) for (j in seq_len(W)) {
+        out[i, j] <- mean(p[i:(i + 2L), j:(j + 2L)])
+    }
+    out
+}
+
+.box3_op <- function() {
+    pixelOp("box3", shape = "neighbourhood", pad = 1L,
+        kernel = function(v, ctx) {
+            apply(v, 2L, function(col) {
+                m <- matrix(col, nrow = ctx$nrow, ncol = ctx$ncol,
+                    byrow = TRUE)
+                out <- m
+                for (i in 2:(ctx$nrow - 1L)) for (j in 2:(ctx$ncol - 1L)) {
+                    out[i, j] <- mean(m[(i - 1L):(i + 1L), (j - 1L):(j + 1L)])
+                }
+                as.vector(t(out))
+            })
+        })
+}
+
+.centre_op <- function() {
+    pixelOp("centre",
+        stats = list(
+            map = function(v, ctx) cbind(colSums(v), nrow(v)),
+            reduce = function(parts) {
+                s <- Reduce(`+`, parts)
+                s[, 1L] / s[, 2L]
+            }
+        ),
+        kernel = function(v, ctx) sweep(v, 2L, ctx$stats))
+}
+
+.as_layers <- function(r) {
+    lapply(seq_len(terra::nlyr(r)), function(k) terra::as.matrix(r[[k]],
+        wide = TRUE))
+}
+
+test_that("pixelOp validates and prints", {
+    expect_error(pixelOp("x", function(v, ctx) v, pad = 1L), "no halo")
+    expect_error(pixelOp("x", function(v, ctx) v, stats = list(map = 1)),
+        "stats must be")
+    expect_output(show(.box3_op()), "neighbourhood, pad 1")
+})
+
+test_that("a neighbourhood op matches the reference on every route", {
+    r <- .ra_img()
+    ref <- lapply(.as_layers(r), .box3_ref)
+    # stream with tiny row blocks (memory_gb forces many blocks)
+    s <- rasterApply(r, .box3_op(), memory_gb = 1e-6)
+    expect_equal(s$route, "stream")
+    expect_equal(.as_layers(s$raster), ref, tolerance = 1e-6)
+    expect_equal(names(s$raster), names(r))
+    # tiles, sequential, tile edges not aligned with the image
+    f <- tempfile(fileext = ".vrt")
+    t <- rasterApply(r, .box3_op(), filename = f, tile_size = 8L,
+        parallel_params = list(method = "sequential"))
+    expect_equal(t$route, "tiles")
+    expect_equal(.as_layers(t$raster), ref, tolerance = 1e-6)
+    expect_equal(as.vector(terra::ext(t$raster)), as.vector(terra::ext(r)))
+    expect_equal(t$range$max, s$range$max)
+})
+
+test_that("a chain is fused and its halo is the sum of the pads", {
+    r <- .ra_img(nl = 1L)
+    chain <- list(.box3_op(), .box3_op())
+    # one block holding the whole image is the reference
+    one <- .as_layers(rasterApply(r, chain)$raster)[[1L]]
+    small <- rasterApply(r, chain, memory_gb = 1e-6)
+    tiles <- rasterApply(r, chain, filename = tempfile(fileext = ".vrt"),
+        tile_size = 5L, parallel_params = list(method = "sequential"))
+    expect_equal(.as_layers(small$raster)[[1L]], one)
+    expect_equal(.as_layers(tiles$raster)[[1L]], one)
+    # away from the border it is the two ops applied one after another
+    ref <- .box3_ref(.box3_ref(.as_layers(r)[[1L]]))
+    inner <- 3:(nrow(ref) - 2L)
+    innerc <- 3:(ncol(ref) - 2L)
+    expect_equal(one[inner, innerc], ref[inner, innerc], tolerance = 1e-6)
+})
+
+test_that("a statistics pass sees every pixel once and can be reused", {
+    r <- .ra_img()
+    mu <- unname(unlist(terra::global(r, "mean")))
+    s <- rasterApply(r, .centre_op(), memory_gb = 1e-6)
+    expect_equal(unname(s$stats$centre), mu)
+    expect_lt(max(abs(unlist(terra::global(s$raster, "mean")))), 1e-4)
+    # statistics after a neighbourhood op are of its output
+    s2 <- rasterApply(r, list(.box3_op(), .centre_op()), memory_gb = 1e-6)
+    box_mu <- vapply(lapply(.as_layers(r), .box3_ref), mean, numeric(1L))
+    expect_equal(unname(s2$stats$centre), box_mu)
+    # reuse: process another image with the first one's statistics
+    r2 <- r * 2
+    s3 <- rasterApply(r2, .centre_op(), stats = list(s$stats$centre))
+    expect_equal(unname(unlist(terra::global(s3$raster, "mean"))), mu,
+        tolerance = 1e-6)
+})
+
+test_that("pixelOpLayers runs an op on named layers only", {
+    r <- .ra_img(nl = 3L)
+    half <- pixelOp("half", function(v, ctx) v / 2)
+    s <- rasterApply(r, pixelOpLayers(half, c("cd3", "cd8")))
+    v <- terra::values(s$raster)
+    v0 <- terra::values(r)
+    expect_equal(v[, "dapi"], v0[, "dapi"])
+    expect_equal(v[, c("cd3", "cd8")], v0[, c("cd3", "cd8")] / 2)
+    expect_error(rasterApply(r, pixelOpLayers(half, "nope")), "no layer")
+    # statistics of a restricted op are of its layers
+    s2 <- rasterApply(r, pixelOpLayers(.centre_op(), "cd8"))
+    expect_length(s2$stats[[1L]], 1L)
+})
+
+test_that("integer outputs truncate and clip", {
+    r <- terra::rast(nrows = 2, ncols = 2, extent = c(0, 2, 0, 2),
+        vals = c(-5, 1.7, 70000, 3))
+    s <- rasterApply(r, pixelOp("id", function(v, ctx) v),
+        datatype = "INT2U")
+    expect_equal(as.vector(terra::values(s$raster)), c(0, 1, 65535, 3))
+})
+
+test_that("layers can be selected and renamed by an op", {
+    r <- .ra_img(nl = 3L)
+    sumop <- pixelOp("sum", function(v, ctx) {
+        cbind(total = rowSums(v))
+    })
+    s <- rasterApply(r, sumop, layers = c("cd3", "cd8"))
+    expect_equal(names(s$raster), "total")
+    expect_equal(as.vector(terra::values(s$raster)),
+        unname(rowSums(terra::values(r)[, c("cd3", "cd8")])))
+})
+
+test_that("a flipped file keeps its row order", {
+    f <- tempfile(fileext = ".tif")
+    m <- matrix(seq_len(20 * 30), nrow = 20, ncol = 30)
+    r0 <- terra::rast(m)
+    terra::writeRaster(r0, f, overwrite = TRUE)
+    rf <- terra::rast(f, noflip = FALSE)
+    s <- rasterApply(rf, pixelOp("id", function(v, ctx) v),
+        filename = tempfile(fileext = ".vrt"), tile_size = 7L,
+        parallel_params = list(method = "sequential"))
+    expect_equal(terra::as.matrix(s$raster, wide = TRUE),
+        terra::as.matrix(rf, wide = TRUE))
+})
+
+test_that("route and filename must agree", {
+    r <- .ra_img()
+    op <- pixelOp("id", function(v, ctx) v)
+    expect_error(rasterApply(r, op, route = "tiles",
+        filename = tempfile(fileext = ".tif")), "must end in .vrt")
+    expect_error(rasterApply(r, op, route = "stream",
+        filename = tempfile(fileext = ".vrt")), "must not end in .vrt")
+})
+
+test_that("tiles run in parallel workers, from disk and from memory", {
+    skip_on_cran()
+    skip_if_not_installed("future")
+    r <- .ra_img()
+    f <- tempfile(fileext = ".tif")
+    terra::writeRaster(r, f)
+    rd <- terra::rast(f)
+    ref <- rasterApply(r, list(.box3_op(), .centre_op()))
+    oplan <- future::plan(future::multisession, workers = 2L)
+    on.exit(future::plan(oplan), add = TRUE)
+    for (x in list(rd, r)) {
+        p <- rasterApply(x, list(.box3_op(), .centre_op()),
+            filename = tempfile(fileext = ".vrt"), tile_size = 16L,
+            parallel_params = list(method = "future"))
+        expect_equal(.as_layers(p$raster), .as_layers(ref$raster),
+            tolerance = 1e-6)
+        expect_equal(p$stats, ref$stats)
+    }
+})
