@@ -317,7 +317,7 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     blocks <- .ra_blocks(route, H, W, terra::nlyr(x), tile_size, pad,
         budget = memory_gb * 2^30 / mem)
     parallel <- route == "tiles"
-    src <- if (parallel) .ra_source(x) else NULL
+    src <- if (parallel) rasterSpec(x) else NULL
     geom <- .ra_geom(x)
 
     # one pass per op that wants global statistics, each running the chain
@@ -369,49 +369,24 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 # attribute "pad". "stream" uses full-width row
 # blocks sized to the memory budget, "tiles" square tiles.
 .ra_blocks <- function(route, H, W, nlyr, tile_size, pad, budget) {
+    # a block and its halo: input + output + two working copies, as doubles
+    bytes_per_px <- max(1, nlyr) * 8 * 4
     if (route == "tiles") {
-        # a tile and its halo, as in "stream", within the budget
-        fit <- as.integer(floor(sqrt(budget / (max(1, nlyr) * 8 * 4)))) -
-            2L * pad
-        tile_size <- max(1L, min(tile_size, fit))
-        r0 <- seq.int(1L, H, by = tile_size)
-        c0 <- seq.int(1L, W, by = tile_size)
-        g <- expand.grid(c0 = c0, r0 = r0)
-        out <- cbind(
-            r0 = g$r0, r1 = pmin(H, g$r0 + tile_size - 1L),
-            c0 = g$c0, c1 = pmin(W, g$c0 + tile_size - 1L)
-        )
-        attr(out, "pad") <- as.integer(pad)
-        return(out)
+        fit <- as.integer(floor(sqrt(budget / bytes_per_px))) - 2L * pad
+        nr <- nc <- max(1L, min(tile_size, fit))
+    } else {
+        nc <- W
+        nr <- max(1L, as.integer(budget %/% ((W + 2 * pad) * bytes_per_px)))
+        # a block much thinner than its halo would re-read the halo many times
+        nr <- min(H, max(nr, 4L * pad))
     }
-    # input + output + two working copies, as doubles
-    bytes_per_row <- (W + 2 * pad) * max(1, nlyr) * 8 * 4
-    nr <- max(1L, as.integer(budget %/% bytes_per_row))
-    # a block much thinner than its halo would re-read the halo many times
-    nr <- max(nr, min(H, 4L * pad))
-    r0 <- seq.int(1L, H, by = nr)
-    out <- cbind(r0 = r0, r1 = pmin(H, r0 + nr - 1L), c0 = 1L, c1 = W)
+    b <- tileBounds(pixelTilePlan(pxdims = c(H, W), ncols = nc, nrows = nr))
+    out <- cbind(
+        r0 = as.integer(b[, "row_min"]), r1 = pmin(H, as.integer(b[, "row_max"])),
+        c0 = as.integer(b[, "col_min"]), c1 = pmin(W, as.integer(b[, "col_max"]))
+    )
     attr(out, "pad") <- as.integer(pad)
     out
-}
-
-# What a worker needs to reopen `x`: a file spec for a disk-backed raster,
-# else a packed copy.
-.ra_source <- function(x) {
-    if (!any(terra::inMemory(x)) && all(nzchar(terra::sources(x)))) {
-        list(spec = .raster_reopen_spec(x), names = names(x))
-    } else {
-        list(packed = terra::wrap(x))
-    }
-}
-
-.ra_open <- function(src) {
-    if (!is.null(src$packed)) return(terra::unwrap(src$packed))
-    s <- src$spec
-    r <- .raster_reopen(s$f, noflip = s$noflip, src_lyr = s$src_lyr,
-        ext = s$ext)
-    names(r) <- src$names
-    r
 }
 
 # geometry of `x` that tile extents are cut from
@@ -419,36 +394,6 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     e <- as.vector(terra::ext(x))
     list(xmin = e[[1L]], ymax = e[[4L]], res = terra::res(x),
         crs = terra::crs(x))
-}
-
-# Read one window with a halo, replicating border pixels where the halo falls
-# outside the image.
-.ra_read_padded <- function(r, b, pad, H, W) {
-    rr <- seq.int(b[["r0"]] - pad, b[["r1"]] + pad)
-    cc <- seq.int(b[["c0"]] - pad, b[["c1"]] + pad)
-    rd0 <- max(1L, b[["r0"]] - pad)
-    rd1 <- min(H, b[["r1"]] + pad)
-    cd0 <- max(1L, b[["c0"]] - pad)
-    cd1 <- min(W, b[["c1"]] + pad)
-    v <- terra::readValues(r, row = rd0, nrows = rd1 - rd0 + 1L,
-        col = cd0, ncols = cd1 - cd0 + 1L, mat = TRUE)
-    list(v = .ra_replicate_edges(v, rr, cc, rd0, rd1, cd0, cd1),
-        nrow = length(rr), ncol = length(cc))
-}
-
-# Extend a window (rows rd0..rd1, cols cd0..cd1, row-major pixels x layers)
-# to rows `rr` and cols `cc`, replicating its border wherever they reach past
-# it.
-.ra_replicate_edges <- function(v, rr, cc, rd0, rd1, cd0, cd1) {
-    if (rd0 == rr[[1L]] && rd1 == rr[[length(rr)]] &&
-            cd0 == cc[[1L]] && cd1 == cc[[length(cc)]]) {
-        return(v)
-    }
-    ri <- pmin(pmax(rr, rd0), rd1) - rd0
-    ci <- pmin(pmax(cc, cd0), cd1) - cd0 + 1L
-    idx <- rep(ri * (cd1 - cd0 + 1L), each = length(cc)) +
-        rep(ci, length(rr))
-    v[idx, , drop = FALSE]
 }
 
 # pixel indices of the halo-free core inside a padded block
@@ -502,7 +447,11 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     pad <- attr(blocks, "pad")
     one <- function(r, i) {
         b <- blocks[i, ]
-        p <- .ra_read_padded(r, b, pad, H, W)
+        # the block with its halo, borders replicated past the image
+        v <- .px_read_replicate(r, c(b[["c0"]] - pad, b[["c1"]] + pad,
+            b[["r0"]] - pad, b[["r1"]] + pad))
+        p <- list(v = v, nrow = b[["r1"]] - b[["r0"]] + 1L + 2L * pad,
+            ncol = b[["c1"]] - b[["c0"]] + 1L + 2L * pad)
         ctx <- list(nrow = p$nrow, ncol = p$ncol, pad = pad, H = H, W = W,
             names = names(r), i = i, r0 = b[["r0"]], r1 = b[["r1"]],
             c0 = b[["c0"]], c1 = b[["c1"]])
@@ -514,7 +463,7 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
         return(lapply(seq_len(nrow(blocks)), function(i) one(x, i)))
     }
     worker <- function(i) {
-        r <- .ra_open(src)
+        r <- rasterFromSpec(src)
         terra::readStart(r)
         on.exit(try(terra::readStop(r), silent = TRUE), add = TRUE)
         one(r, i)

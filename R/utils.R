@@ -94,20 +94,63 @@
     )
 }
 
-# Read raster file(s) `f` as described by `.raster_reopen_spec()`.
-.raster_reopen <- function(f, noflip = TRUE, src_lyr = NULL, ext = NULL) {
+#' @title Reopen a raster elsewhere
+#' @name rasterSpec
+#' @description
+#' `rasterSpec()` describes how another R session (a parallel worker, a
+#' subprocess) can reopen a `SpatRaster` exactly as it is here: its source
+#' files with the orientation they were opened with (terra flips an image
+#' without georeferencing unless `noflip = TRUE`), the layers in use, the
+#' extent and the layer names. An in-memory raster travels packed
+#' ([terra::wrap()]). `rasterFromSpec()` reopens it.
+#'
+#' `rasterFromSpec()` calls only \pkg{terra} and base R, and its environment
+#' is the base environment, so it can be shipped to a session that does not
+#' load \pkg{tilework}.
+#' @param x a `SpatRaster`
+#' @param spec a list from `rasterSpec()`
+#' @returns `rasterSpec()`: a list with `f` (files), `noflip` (one per file),
+#'   `src_lyr` (layers of the files that make up `x`, or `NULL` for all),
+#'   `ext` and `names`; or `packed` for an in-memory raster.
+#'   `rasterFromSpec()`: the `SpatRaster`.
+#' @examples
+#' r <- terra::rast(nrows = 5, ncols = 5, nlyrs = 2, vals = 1:50)
+#' f <- tempfile(fileext = ".tif")
+#' terra::writeRaster(r, f)
+#' s <- rasterSpec(terra::rast(f)[[2]])
+#' rasterFromSpec(s)
+#' @export
+rasterSpec <- function(x) {
+    checkmate::assert_class(x, "SpatRaster")
+    if (any(terra::inMemory(x)) || !all(nzchar(terra::sources(x)))) {
+        return(list(packed = terra::wrap(x)))
+    }
+    s <- .raster_reopen_spec(x)
+    s$names <- names(x)
+    s
+}
+
+#' @rdname rasterSpec
+#' @export
+rasterFromSpec <- function(spec) {
+    if (!is.null(spec$packed)) return(terra::unwrap(spec$packed))
+    f <- spec$f
+    noflip <- spec$noflip
+    if (is.null(noflip)) noflip <- TRUE
     noflip <- rep_len(noflip, length(f))
-    if (length(unique(noflip)) == 1L) {
-        r <- .terra_read_raster(f, list(noflip = noflip[[1L]]))
+    r <- if (length(unique(noflip)) == 1L) {
+        terra::rast(f, noflip = noflip[[1L]])
     } else {
-        r <- terra::rast(lapply(seq_along(f), function(k) {
-            .terra_read_raster(f[[k]], list(noflip = noflip[[k]]))
+        terra::rast(lapply(seq_along(f), function(k) {
+            terra::rast(f[[k]], noflip = noflip[[k]])
         }))
     }
-    if (!is.null(src_lyr)) r <- r[[src_lyr]]
-    if (!is.null(ext)) ext(r) <- ext
+    if (!is.null(spec$src_lyr)) r <- r[[spec$src_lyr]]
+    if (!is.null(spec$ext)) terra::ext(r) <- spec$ext
+    if (!is.null(spec$names)) names(r) <- spec$names
     r
 }
+environment(rasterFromSpec) <- baseenv()
 
 # getTile() params that make getTile(<character>) reopen `spec` faithfully.
 # noflip / src_lyr are only included when they differ from the defaults.
@@ -123,24 +166,18 @@
 
 # callback that reopens `spec` in a worker. `lyr` is not applied here: it is
 # a getTile() param and getTile(<SpatRaster>) applies it.
-# The callback only calls {terra}, and its environment holds only `spec`, so
-# it runs on workers whatever {tilework} version they load.
+# The callback only calls {terra} (through rasterFromSpec(), whose
+# environment is base), and its environment holds only `spec` and that
+# function, so it runs on workers whatever {tilework} version they load.
 .raster_reopen_callback <- function(spec) {
     env <- new.env(parent = baseenv())
     env$spec <- spec
+    env$reopen <- rasterFromSpec
     fn <- function(x) {
-        f <- if (isS4(x)) x@data else x # unwrap token
-        noflip <- rep_len(spec$noflip, length(f))
-        if (length(unique(noflip)) == 1L) {
-            r <- terra::rast(f, noflip = noflip[[1L]])
-        } else {
-            r <- terra::rast(lapply(seq_along(f), function(k) {
-                terra::rast(f[[k]], noflip = noflip[[k]])
-            }))
-        }
-        if (!is.null(spec$src_lyr)) r <- r[[spec$src_lyr]]
-        terra::ext(r) <- spec$ext
-        r
+        s <- spec
+        s$f <- if (isS4(x)) x@data else x # unwrap token
+        s$names <- NULL
+        reopen(s)
     }
     environment(fn) <- env
     fn

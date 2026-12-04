@@ -243,8 +243,7 @@ setMethod(
         nc <- b[[2L]] - b[[1L]] + 1L
         terra::readStart(x)
         on.exit(terra::readStop(x), add = TRUE)
-        v <- terra::readValues(x, row = b[[3L]], nrows = nr, col = b[[1L]],
-            ncols = nc, mat = TRUE)
+        v <- .px_read_window(x, b)
         # cells are row-major within the window: cols vary fastest
         v <- aperm(array(v, c(nc, nr, nl)), c(2L, 1L, 3L))
     }
@@ -268,6 +267,31 @@ setMethod(
             b[[1L]] - bound[[1L]] + seq_len(nc), ] <- v
     }
     out
+}
+
+# Pixels of in-image pixel bounds `b` (col_min, col_max, row_min, row_max)
+# as a row-major cells x layers matrix (cols vary fastest). The caller opens
+# reading (terra::readStart) once for many windows.
+.px_read_window <- function(x, b) {
+    terra::readValues(x, row = b[[3L]], nrows = b[[4L]] - b[[3L]] + 1L,
+        col = b[[1L]], ncols = b[[2L]] - b[[1L]] + 1L, mat = TRUE)
+}
+
+# Pixels of pixel bounds `bound`, which may reach past the image, as a
+# row-major cells x layers matrix; outside pixels repeat the nearest edge
+# pixel (replicated borders, as image filters expect).
+.px_read_replicate <- function(x, bound) {
+    bound <- as.integer(bound)
+    b <- .px_clamp(bound, dim(x))
+    v <- .px_read_window(x, b)
+    if (identical(b, bound)) return(v)
+    rr <- seq.int(bound[[3L]], bound[[4L]])
+    cc <- seq.int(bound[[1L]], bound[[2L]])
+    ri <- pmin(pmax(rr, b[[3L]]), b[[4L]]) - b[[3L]]
+    ci <- pmin(pmax(cc, b[[1L]]), b[[2L]]) - b[[1L]] + 1L
+    idx <- rep(ri * (b[[2L]] - b[[1L]] + 1L), each = length(cc)) +
+        rep(ci, length(rr))
+    v[idx, , drop = FALSE]
 }
 
 # Spatial extent c(xmin, xmax, ymin, ymax) of pixel bounds `bound`

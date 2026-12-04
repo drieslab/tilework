@@ -122,7 +122,8 @@ setMethod(
         src_lyr = NULL, ...) {
         .assert_terra_source(x)
         if (!is.null(src_lyr) || !all(noflip)) {
-            x <- .raster_reopen(x, noflip = noflip, src_lyr = src_lyr)
+            x <- rasterFromSpec(list(f = x, noflip = noflip,
+                src_lyr = src_lyr))
         } else {
             x <- .terra_read(x, prefer = prefer)
         }

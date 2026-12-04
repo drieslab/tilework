@@ -28,6 +28,12 @@ setClass("token",
     )
 )
 
+#' @rdname token-class
+#' @param data the object to wrap
+#' @returns `token()`: a `token`
+#' @export
+token <- function(data) new("token", data = data)
+
 #' @name tilePlan-class
 #' @title Tile Plan
 #' @family tile plans
