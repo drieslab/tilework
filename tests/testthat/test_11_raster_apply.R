@@ -185,3 +185,34 @@ test_that("tiles run in parallel workers, from disk and from memory", {
         expect_equal(p$stats, ref$stats)
     }
 })
+
+test_that("tiles shrink to the memory budget, with the same pixels", {
+    r <- .ra_img()
+    ref <- lapply(.as_layers(r), .box3_ref)
+    b <- .ra_blocks("tiles", 37L, 53L, 2L, tile_size = 1024L, pad = 1L,
+        budget = 12^2 * 2 * 8 * 4)
+    expect_equal(max(b[, "r1"] - b[, "r0"] + 1L), 10L)
+    f <- tempfile(fileext = ".vrt")
+    t <- rasterApply(r, .box3_op(), filename = f, memory_gb = 1e-5,
+        parallel_params = list(method = "sequential"))
+    expect_gt(length(list.files(sub("\\.vrt$", "_tiles", f))), 1L)
+    expect_equal(.as_layers(t$raster), ref, tolerance = 1e-6)
+})
+
+test_that("a failing kernel closes and removes the stream output", {
+    r <- .ra_img()
+    f <- tempfile(fileext = ".tif")
+    n <- 0L
+    bad <- pixelOp("bad", kernel = function(v, ctx) {
+        n <<- n + 1L
+        if (n > 1L) stop("kernel failed")
+        v
+    })
+    expect_error(rasterApply(r, bad, filename = f, memory_gb = 1e-6),
+        "kernel failed")
+    expect_false(file.exists(f))
+    # the same file name works again
+    ok <- rasterApply(r, pixelOp("id", kernel = function(v, ctx) v),
+        filename = f)
+    expect_equal(.as_layers(ok$raster), .as_layers(r))
+})

@@ -2,7 +2,7 @@
 
 ## Raster processing (1.0.0.9005)
 
-* `rasterApply()` runs a chain of pixel operations over a raster out of core and writes the result: one streamed GeoTIFF (`"stream"`, row blocks sized to `memory_gb`) or one GeoTIFF per tile plus a VRT (`"tiles"`, divided among workers through `parallel_params`). The chain is fused (each block is read once and written once), every block gets the chain's halo on all four sides with replicated edges, and ops may request a global statistics pass, so results do not depend on the route, block size or worker count. Statistics from one call can be passed to another to process a second image identically.
+* `rasterApply()` runs a chain of pixel operations over a raster out of core and writes the result: one streamed GeoTIFF (`"stream"`, row blocks sized to `memory_gb`) or one GeoTIFF per tile plus a VRT (`"tiles"`, tiles also kept within `memory_gb`, divided among workers through `parallel_params`); a failing step leaves no half-written file. The chain is fused (each block is read once and written once), every block gets the chain's halo on all four sides with replicated edges, and ops may request a global statistics pass, so results do not depend on the route, block size or worker count. Statistics from one call can be passed to another to process a second image identically.
 * `pixelOp()` defines an operation (`kernel(v, ctx)` on a pixels x layers block, `shape`, `pad`, optional `stats = list(map, reduce)`, `mem`); `pixelOpLayers()` restricts one to named layers. Ported from the mifr prototype's engine.
 
 ## Window reads in tileApply (1.0.0.9004)

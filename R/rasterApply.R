@@ -231,9 +231,11 @@ pixelOpLayers <- function(op, layers) {
 #' @param datatype character. Output GDAL datatype as in
 #'   [terra::writeRaster()]. Integer types truncate toward zero and clip to
 #'   the type's range.
-#' @param tile_size integer. Tile edge for the `"tiles"` route.
-#' @param memory_gb numeric. Memory budget for a block. Row blocks of the
-#'   `"stream"` route are sized to it.
+#' @param tile_size integer. Tile edge for the `"tiles"` route; smaller when
+#'   a tile with its halo would not fit `memory_gb`.
+#' @param memory_gb numeric. Memory budget for a block: row blocks of the
+#'   `"stream"` route are sized to it, and tiles of the `"tiles"` route
+#'   (per worker) are kept within it.
 #' @param gdal character. GDAL creation options for the GeoTIFF(s).
 #' @param stats optional list with the reduced statistics of each op, as
 #'   returned by an earlier call. Ops with a non-`NULL` entry skip their
@@ -368,6 +370,10 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 # blocks sized to the memory budget, "tiles" square tiles.
 .ra_blocks <- function(route, H, W, nlyr, tile_size, pad, budget) {
     if (route == "tiles") {
+        # a tile and its halo, as in "stream", within the budget
+        fit <- as.integer(floor(sqrt(budget / (max(1, nlyr) * 8 * 4)))) -
+            2L * pad
+        tile_size <- max(1L, min(tile_size, fit))
         r0 <- seq.int(1L, H, by = tile_size)
         c0 <- seq.int(1L, W, by = tile_size)
         g <- expand.grid(c0 = c0, r0 = r0)
@@ -588,6 +594,12 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 .ra_write_stream <- function(x, blocks, proc, filename, datatype, gdal) {
     template <- NULL
     nm <- NULL
+    open <- FALSE
+    # a failing kernel must not leave the file open and half written
+    on.exit(if (open) {
+        try(terra::writeStop(template), silent = TRUE)
+        unlink(filename)
+    }, add = TRUE)
     rngs <- .ra_run_blocks(x, NULL, blocks, FALSE, list(),
         function(v, ctx, core) {
             b <- proc(v, ctx, core)
@@ -598,12 +610,14 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
                 do.call(terra::writeStart, c(list(template, filename,
                     overwrite = TRUE, datatype = datatype, gdal = gdal),
                     .ra_nodata(datatype)))
+                open <<- TRUE
             }
             terra::writeValues(template, b$out, ctx$r0,
                 ctx$r1 - ctx$r0 + 1L)
             b$rng
         })
     terra::writeStop(template)
+    open <- FALSE
     out <- terra::rast(filename)
     names(out) <- nm
     rng <- .ra_merge_ranges(rngs)
