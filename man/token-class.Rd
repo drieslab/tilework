@@ -3,13 +3,21 @@
 \docType{class}
 \name{token-class}
 \alias{token-class}
+\alias{token}
 \alias{[,token,missing,missing,missing-method}
 \title{\code{token} Class}
 \usage{
+token(data)
+
 \S4method{[}{token,missing,missing,missing}(x, i, j, ..., drop = TRUE)
 }
 \arguments{
+\item{data}{the object to wrap}
+
 \item{x, i, j, ..., drop}{not used}
+}
+\value{
+\code{token()}: a \code{token}
 }
 \description{
 Utility class for flagging a piece of data as being ready for processing.

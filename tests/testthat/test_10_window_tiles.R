@@ -409,3 +409,47 @@ test_that("method = 'sequential' runs lapply without attaching packages", {
     expect_setequal(unlist(res), 1:2)
     expect_false("package:future" %in% search())
 })
+
+test_that("rasterSpec reopens disk and in-memory rasters exactly", {
+    r <- terra::rast(nrows = 6, ncols = 8, nlyrs = 3, vals = seq_len(144))
+    names(r) <- c("a", "b", "c")
+    f <- tempfile(fileext = ".tif")
+    terra::writeRaster(r, f)
+    sub <- terra::rast(f)[[c(3, 1)]]
+    names(sub) <- c("C", "A")
+    terra::ext(sub) <- c(10, 18, 0, 6)
+    s <- rasterSpec(sub)
+    expect_null(s$packed)
+    back <- rasterFromSpec(s)
+    expect_equal(names(back), c("C", "A"))
+    expect_equal(unname(as.vector(terra::ext(back))), c(10, 18, 0, 6))
+    expect_equal(terra::values(back), terra::values(sub),
+        ignore_attr = TRUE)
+    m <- rasterSpec(r * 2)
+    expect_false(is.null(m$packed))
+    expect_equal(terra::values(rasterFromSpec(m)), terra::values(r * 2))
+    expect_identical(environment(rasterFromSpec), baseenv())
+    expect_s4_class(token(1), "token")
+})
+
+test_that("pointTileApply cuts tiles and per-tile masks", {
+    r <- terra::rast(nrows = 40, ncols = 40, vals = seq_len(1600),
+        ext = c(0, 40, 0, 40))
+    xy <- cbind(c(10.5, 30.5, 2.5), c(20.5, 30.5, 2.5))
+    p <- pointTilePlan(input = "spatial", output = "pixel", coords = xy,
+        width = 5, height = 5)
+    polys <- terra::buffer(terra::vect(xy), width = 1.6)
+    polys$.idx <- 1:3
+    res <- pointTileApply(r, p, function(tiles, masks, i) {
+        list(i = i, centre = tiles[, 3, 3, 1], n = apply(masks, 1, sum))
+    }, y = polys, field = ".idx", batch_size = 2L)
+    i <- unlist(lapply(res, `[[`, "i"))
+    centre <- unlist(lapply(res, `[[`, "centre"))[order(i)]
+    expect_setequal(i, 1:3)
+    expect_equal(centre, terra::extract(r, xy)[, 1])
+    n <- unlist(lapply(res, `[[`, "n"))[order(i)]
+    expect_true(all(n > 0 & n < 25))
+    # without polygons: masks NULL
+    res0 <- pointTileApply(r, p, function(tiles, masks, i) is.null(masks))
+    expect_true(all(unlist(res0)))
+})

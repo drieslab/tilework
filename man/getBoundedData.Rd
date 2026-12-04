@@ -166,6 +166,7 @@ Other tile processing:
 \code{\link[=blockGroup]{blockGroup()}},
 \code{\link[=cutTiles]{cutTiles()}},
 \code{\link[=getTile]{getTile()}},
+\code{\link[=pointTileApply]{pointTileApply()}},
 \code{\link[=tileApply]{tileApply()}},
 \code{\link{tileApply-group}},
 \code{\link{tileApply-iterator}},

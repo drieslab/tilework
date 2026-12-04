@@ -1,5 +1,12 @@
 # tilework (development version)
 
+## Building blocks for callers (1.0.0.9006)
+
+* `rasterSpec()` / `rasterFromSpec()` describe and reopen a `SpatRaster` in another session (files, orientation, layer subset, extent, names; in-memory rasters packed). `rasterFromSpec()` needs only terra, so model workers that cannot load more than tilework use it. tileApply's worker callbacks and `rasterApply()` use the same code.
+* `token()` constructs the `token` wrapper used to steer `tileApply()` dispatch.
+* `pointTileApply()` cuts tiles centred on the points of a pixel `pointTilePlan()`, each with the mask of its own polygon, one window read per block of tiles.
+* `rasterApply()` plans its blocks with `pixelTilePlan()` and reads them with the shared pixel window reader (borders replicated).
+
 ## Raster processing (1.0.0.9005)
 
 * `rasterApply()` runs a chain of pixel operations over a raster out of core and writes the result: one streamed GeoTIFF (`"stream"`, row blocks sized to `memory_gb`) or one GeoTIFF per tile plus a VRT (`"tiles"`, tiles also kept within `memory_gb`, divided among workers through `parallel_params`); a failing step leaves no half-written file. The chain is fused (each block is read once and written once), every block gets the chain's halo on all four sides with replicated edges, and ops may request a global statistics pass, so results do not depend on the route, block size or worker count. Statistics from one call can be passed to another to process a second image identically.

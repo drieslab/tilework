@@ -225,3 +225,86 @@ groupBounds <- function(x, raster = NULL) {
         dimnames = list(names(groups), colnames(b)))
     ub
 }
+
+
+# pointTileApply ####
+
+#' @name pointTileApply
+#' @title Apply a function over tiles centred on points, with masks
+#' @family tile processing
+#' @description
+#' Cut a fixed-size tile around each point of a pixel-output
+#' [pointTilePlan()] from a raster and call `FUN` on batches of them, reading
+#' one window per block of nearby tiles ([blockGroup()],
+#' `tileApply(merge_read = TRUE)`). With polygons `y`, each tile also gets the
+#' mask of its own polygon: the pixels of the polygon whose `field` value is
+#' the tile's index.
+#'
+#' This is the composition image models need (a cell-centred tile and its
+#' segmentation mask per cell); it is shared by callers that cannot load more
+#' than \pkg{tilework} and \pkg{terra}, such as a model worker process.
+#' @param x a `SpatRaster`. In-memory rasters are packed for workers.
+#' @param plan a [pointTilePlan()] with pixel output, one tile per point, in
+#'   the raster's coordinates.
+#' @param FUN `function(tiles, masks, i)`: `tiles` an array
+#'   `tiles x height x width x layers` (row 1 = top), `masks` a logical array
+#'   `tiles x height x width` (`NULL` without `y`), `i` the tile indices into
+#'   `plan`.
+#' @param y optional polygons (`SpatVector`) in the raster's coordinates.
+#' @param field name of the integer field of `y` holding the index of the
+#'   tile each polygon belongs to.
+#' @param lyr layers of `x` to read (default all)
+#' @param fill value of tile pixels outside the raster
+#' @param batch_size integer. tiles per call of `FUN`
+#' @param block integer. tiles whose centres fall in the same `block` x
+#'   `block` pixel square are cut from one window
+#' @param parallel_params list. See [parallel_params]. Default sequential,
+#'   which suits a `FUN` holding a model.
+#' @param ... passed to [tileApply()]. `simplify = TRUE` (default here)
+#'   returns one result per batch.
+#' @returns list of `FUN`'s results, one per batch, in block order
+#' @examples
+#' r <- terra::rast(nrows = 50, ncols = 50, vals = 1:2500,
+#'     ext = c(0, 50, 0, 50))
+#' p <- pointTilePlan(input = "spatial", output = "pixel",
+#'     coords = cbind(c(10, 40), c(20, 30)), width = 5, height = 5)
+#' res <- pointTileApply(r, p, function(tiles, masks, i) dim(tiles))
+#' @export
+pointTileApply <- function(x, plan, FUN, y = NULL, field = NULL, lyr = NULL,
+        fill = NA, batch_size = 64L, block = 2048L,
+        parallel_params = list(method = "sequential"), ...) {
+    checkmate::assert_class(x, "SpatRaster")
+    checkmate::assert_class(plan, "pointTilePlan")
+    checkmate::assert_function(FUN)
+    checkmate::assert_int(batch_size, lower = 1L)
+    if (!is.null(y)) {
+        checkmate::assert_class(y, "SpatVector")
+        checkmate::assert_string(field)
+    }
+    plan$rast_dims <- dim(x)[1:2]
+    plan$extent <- terra::ext(x)
+    tg <- blockGroup(plan, block = block, raster = x)
+    if (length(tg@groups) == 0L) return(list())
+    # disk-backed rasters are reopened by workers from their files; other
+    # data travels packed
+    rx <- if (!any(terra::inMemory(x)) && all(nzchar(terra::sources(x)))) {
+        x
+    } else {
+        token(terra::wrap(x))
+    }
+    dots <- list(...)
+    if (is.null(dots$simplify)) dots$simplify <- TRUE
+    a <- c(list(rx, tiles = tg, merge_read = TRUE, batch_size = batch_size,
+        get_params_x = list(lyr = lyr, fill = fill),
+        parallel_params = parallel_params), dots)
+    if (is.null(y)) {
+        a$FUN <- function(tiles, .I) FUN(tiles, NULL, .I)
+    } else {
+        a$y <- token(terra::wrap(y))
+        a$get_params_y <- list(field = field, background = 0L)
+        # labels hold tile indices; the first dimension is the tile, so `.I`
+        # recycles per tile
+        a$FUN <- function(tiles, labels, .I) FUN(tiles, labels == .I, .I)
+    }
+    do.call(tileApply, a)
+}

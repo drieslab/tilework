@@ -82,6 +82,7 @@ Other tile processing:
 \code{\link[=cutTiles]{cutTiles()}},
 \code{\link[=getBoundedData]{getBoundedData()}},
 \code{\link[=getTile]{getTile()}},
+\code{\link[=pointTileApply]{pointTileApply()}},
 \code{\link{tileApply-group}},
 \code{\link{tileApply-iterator}},
 \code{\link{tileApply-plan}},
