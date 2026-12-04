@@ -38,10 +38,12 @@ one GeoTIFF. Default a temporary \code{.tif}.}
 \code{\link[terra:writeRaster]{terra::writeRaster()}}. Integer types truncate toward zero and clip to
 the type's range.}
 
-\item{tile_size}{integer. Tile edge for the \code{"tiles"} route.}
+\item{tile_size}{integer. Tile edge for the \code{"tiles"} route; smaller when
+a tile with its halo would not fit \code{memory_gb}.}
 
-\item{memory_gb}{numeric. Memory budget for a block. Row blocks of the
-\code{"stream"} route are sized to it.}
+\item{memory_gb}{numeric. Memory budget for a block: row blocks of the
+\code{"stream"} route are sized to it, and tiles of the \code{"tiles"} route
+(per worker) are kept within it.}
 
 \item{gdal}{character. GDAL creation options for the GeoTIFF(s).}
 
