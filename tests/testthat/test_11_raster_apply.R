@@ -216,3 +216,9 @@ test_that("a failing kernel closes and removes the stream output", {
         filename = f)
     expect_equal(.as_layers(ok$raster), .as_layers(r))
 })
+
+test_that("pixelOp fields read with $", {
+    op <- .box3_op()
+    expect_identical(op$name, "box3")
+    expect_identical(op$pad, 1L)
+})

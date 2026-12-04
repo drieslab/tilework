@@ -2,6 +2,7 @@
 % Please edit documentation in R/rasterApply.R
 \name{pixelOp}
 \alias{pixelOp}
+\alias{$,pixelOp-method}
 \alias{show,pixelOp-method}
 \title{Define a Pixel Operation}
 \usage{
@@ -15,11 +16,13 @@ pixelOp(
   mem = 1
 )
 
+\S4method{$}{pixelOp}(x, name)
+
 \S4method{show}{pixelOp}(object)
 }
 \arguments{
-\item{name}{character. Short identifier, used in messages and as the name
-of the reduced statistics.}
+\item{name}{field: \code{name}, \code{kernel}, \code{shape}, \code{pad}, \code{stats}, \code{params}
+or \code{mem}}
 
 \item{kernel}{\verb{function(v, ctx)}. \code{v} is a \verb{pixels x layers} matrix of one
 block in row-major pixel order (terra's), halo included. \code{ctx} is a list
@@ -47,6 +50,8 @@ the per-block results (in block order) into what the kernel receives as
 \item{mem}{numeric. The kernel's working memory relative to a kernel that
 holds a few copies of its block. Blocks shrink by the largest \code{mem} in a
 chain so peak memory still follows \code{memory_gb}.}
+
+\item{x}{a \code{pixelOp}}
 
 \item{object}{a \code{pixelOp}}
 }

@@ -126,6 +126,15 @@ pixelOp <- function(name, kernel, shape = c("pixel", "neighbourhood"),
 }
 
 #' @rdname pixelOp
+#' @param x a `pixelOp`
+#' @param name field: `name`, `kernel`, `shape`, `pad`, `stats`, `params`
+#'   or `mem`
+#' @export
+setMethod("$", signature("pixelOp"), function(x, name) {
+    methods::slot(x, name)
+})
+
+#' @rdname pixelOp
 #' @param object a `pixelOp`
 #' @export
 setMethod("show", signature("pixelOp"), function(object) {
