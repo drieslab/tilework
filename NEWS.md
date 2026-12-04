@@ -3,6 +3,7 @@
 ## Building blocks for callers (1.0.0.9006)
 
 * `rasterSpec()` / `rasterFromSpec()` describe and reopen a `SpatRaster` in another session (files, orientation, layer subset, extent, names; in-memory rasters packed). `rasterFromSpec()` needs only terra, so model workers that cannot load more than tilework use it. tileApply's worker callbacks and `rasterApply()` use the same code.
+* `pixelOp` fields read with `$` (`op$name`, `op$pad`, ...).
 * `token()` constructs the `token` wrapper used to steer `tileApply()` dispatch.
 * `pointTileApply()` cuts tiles centred on the points of a pixel `pointTilePlan()`, each with the mask of its own polygon, one window read per block of tiles.
 * `rasterApply()` plans its blocks with `pixelTilePlan()` and reads them with the shared pixel window reader (borders replicated).
