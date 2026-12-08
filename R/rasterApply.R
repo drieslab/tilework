@@ -233,10 +233,17 @@ pixelOpLayers <- function(op, layers) {
 #' @param ops a [pixelOp()] or a list of them, applied in order.
 #' @param filename character. Output file. `.vrt` selects the `"tiles"` route
 #'   (tiles are written to a `<name>_tiles/` folder beside it), anything else
-#'   one GeoTIFF. Default a temporary `.tif`.
+#'   one GeoTIFF. Default a temporary file: a `.vrt` when the route is
+#'   `"tiles"`, else a `.tif`.
 #' @param layers integer or character. Layers of `x` to read (default all).
-#' @param route `"auto"` (from the `filename` extension), `"stream"` or
-#'   `"tiles"`. Only `"tiles"` runs in parallel.
+#' @param route `"auto"`, `"stream"` or `"tiles"`. Only `"tiles"` runs in
+#'   parallel. `"auto"` follows the `filename` extension when one is given;
+#'   without a `filename` it chooses `"tiles"` when there is more than one
+#'   parallel worker ([parallel_params]) and the image has at least
+#'   `getOption("tilework.tiles_min_px", 15e6)` pixels per layer, else
+#'   `"stream"`. Both routes give the same values and both keep memory
+#'   within `memory_gb`; tiles only pay off when they run in parallel (on
+#'   one worker they add per-tile overhead, about 40% on an 8192^2 image).
 #' @param datatype character. Output GDAL datatype as in
 #'   [terra::writeRaster()]. Integer types truncate toward zero and clip to
 #'   the type's range.
@@ -252,12 +259,19 @@ pixelOpLayers <- function(op, layers) {
 #' @param parallel_params named list. See [parallel_params]. Used by the
 #'   `"tiles"` route.
 #' @param overwrite logical. Overwrite `filename`.
+#' @param dry_run logical. Return the plan (route, workers, pixels, number
+#'   of blocks and their size, the reason for the route, the output file)
+#'   without reading or writing anything.
 #' @returns A list with
 #'   * `raster`: the output, a file-backed `SpatRaster`
 #'   * `stats`: the reduced statistics of each op, by op name (`NULL` for ops
 #'     without a statistics pass)
 #'   * `range`: data.frame of the output's per-layer `min` and `max`
 #'   * `route`: the route used
+#'
+#'   With `dry_run = TRUE`, a list with `route`, `reason`, `workers`,
+#'   `pixels`, `n_blocks`, `block` (rows x columns of the largest block) and
+#'   `filename`.
 #' @seealso [pixelOp()], [pixelOpLayers()]
 #' @examples
 #' r <- terra::rast(nrows = 50, ncols = 40, nlyrs = 2,
@@ -282,8 +296,10 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     tile_size = 1024L, memory_gb = getOption("tilework.memory_gb", 4),
     gdal = c("COMPRESS=DEFLATE", "TILED=YES", "BLOCKXSIZE=512",
         "BLOCKYSIZE=512", "BIGTIFF=IF_SAFER"),
-    stats = NULL, parallel_params = list(), overwrite = TRUE) {
+    stats = NULL, parallel_params = list(), overwrite = TRUE,
+    dry_run = FALSE) {
     route <- match.arg(route)
+    checkmate::assert_flag(dry_run)
     if (methods::is(ops, "pixelOp")) ops <- list(ops)
     if (!length(ops) ||
             !all(vapply(ops, methods::is, logical(1L), "pixelOp"))) {
@@ -302,10 +318,21 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     checkmate::assert_class(x, "SpatRaster")
     if (!is.null(layers)) x <- x[[layers]]
 
-    filename <- filename %||% tempfile(fileext = ".tif")
+    workers <- .ra_workers(parallel_params)
+    reason <- "requested"
+    if (route == "auto") {
+        auto <- .ra_auto_route(filename, workers,
+            as.numeric(terra::nrow(x)) * terra::ncol(x))
+        route <- auto$route
+        reason <- auto$reason
+    }
+    filename <- filename %||% tempfile(fileext = if (route == "tiles") {
+        ".vrt"
+    } else {
+        ".tif"
+    })
     checkmate::assert_string(filename)
     is_vrt <- grepl("\\.vrt$", filename, ignore.case = TRUE)
-    if (route == "auto") route <- if (is_vrt) "tiles" else "stream"
     if (route == "tiles" && !is_vrt) {
         stop("[rasterApply] the \"tiles\" route writes a VRT: ",
             "`filename` must end in .vrt", call. = FALSE)
@@ -325,6 +352,13 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     mem <- max(vapply(ops, function(op) op@mem, numeric(1L)))
     blocks <- .ra_blocks(route, H, W, terra::nlyr(x), tile_size, pad,
         budget = memory_gb * 2^30 / mem)
+    if (dry_run) {
+        return(list(route = route, reason = reason, workers = workers,
+            pixels = as.numeric(H) * W, n_blocks = nrow(blocks),
+            block = c(rows = max(blocks[, "r1"] - blocks[, "r0"] + 1L),
+                cols = max(blocks[, "c1"] - blocks[, "c0"] + 1L)),
+            filename = filename))
+    }
     parallel <- route == "tiles"
     src <- if (parallel) rasterSpec(x) else NULL
     geom <- .ra_geom(x)
@@ -616,4 +650,45 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     names(out) <- parts[[1L]]$names
     rng <- .ra_merge_ranges(lapply(parts, `[[`, "rng"))
     list(raster = out, min = rng$min, max = rng$max)
+}
+
+
+# The number of workers the parallel settings would give: 1 for sequential,
+# the future plan's workers, or the BiocParallel param's.
+.ra_workers <- function(parallel_params = list()) {
+    method <- tolower(parallel_params$method %||% getTileworkParMethod())
+    switch(method,
+        sequential = 1L,
+        future = as.integer(future::nbrOfWorkers()),
+        biocparallel = {
+            .check_package("BiocParallel")
+            as.integer(BiocParallel::bpnworkers(
+                .bpparam(parallel_params$BPPARAM)))
+        },
+        1L
+    )
+}
+
+# route = "auto": the filename's extension when given; else tiles only when
+# they can run in parallel on an image large enough to amortise them (mifr's
+# measured crossover is ~15 Mpx). Memory does not decide it: both routes are
+# bounded by memory_gb.
+.ra_auto_route <- function(filename, workers, pixels) {
+    if (!is.null(filename)) {
+        vrt <- grepl("\\.vrt$", filename, ignore.case = TRUE)
+        return(list(route = if (vrt) "tiles" else "stream",
+            reason = "filename extension"))
+    }
+    min_px <- getOption("tilework.tiles_min_px", 15e6)
+    if (workers > 1L && pixels >= min_px) {
+        return(list(route = "tiles", reason = sprintf(
+            "%d workers and %.3g Mpx >= %.3g Mpx", workers, pixels / 1e6,
+            min_px / 1e6)))
+    }
+    list(route = "stream", reason = if (workers <= 1L) {
+        "one worker: tiles would only add overhead"
+    } else {
+        sprintf("%.3g Mpx < %.3g Mpx: too small to amortise tiles",
+            pixels / 1e6, min_px / 1e6)
+    })
 }

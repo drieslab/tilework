@@ -1,5 +1,10 @@
 # tilework (development version)
 
+## Automatic route (1.0.0.9007)
+
+* `rasterApply(route = "auto")` without a `filename` picks the `"tiles"` route only when there is more than one parallel worker and the image has at least `getOption("tilework.tiles_min_px", 15e6)` pixels, else `"stream"`. Both routes are bounded by `memory_gb`; tiles only pay off in parallel. A given `filename` or `route` still decides.
+* `rasterApply(dry_run = TRUE)` returns the plan (route and why, workers, pixels, blocks, output file) without reading or writing.
+
 ## Building blocks for callers (1.0.0.9006)
 
 * `rasterSpec()` / `rasterFromSpec()` describe and reopen a `SpatRaster` in another session (files, orientation, layer subset, extent, names; in-memory rasters packed). `rasterFromSpec()` needs only terra, so model workers that cannot load more than tilework use it. tileApply's worker callbacks and `rasterApply()` use the same code.
