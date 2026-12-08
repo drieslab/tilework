@@ -17,7 +17,8 @@ rasterApply(
     "BIGTIFF=IF_SAFER"),
   stats = NULL,
   parallel_params = list(),
-  overwrite = TRUE
+  overwrite = TRUE,
+  dry_run = FALSE
 )
 }
 \arguments{
@@ -27,12 +28,19 @@ rasterApply(
 
 \item{filename}{character. Output file. \code{.vrt} selects the \code{"tiles"} route
 (tiles are written to a \verb{<name>_tiles/} folder beside it), anything else
-one GeoTIFF. Default a temporary \code{.tif}.}
+one GeoTIFF. Default a temporary file: a \code{.vrt} when the route is
+\code{"tiles"}, else a \code{.tif}.}
 
 \item{layers}{integer or character. Layers of \code{x} to read (default all).}
 
-\item{route}{\code{"auto"} (from the \code{filename} extension), \code{"stream"} or
-\code{"tiles"}. Only \code{"tiles"} runs in parallel.}
+\item{route}{\code{"auto"}, \code{"stream"} or \code{"tiles"}. Only \code{"tiles"} runs in
+parallel. \code{"auto"} follows the \code{filename} extension when one is given;
+without a \code{filename} it chooses \code{"tiles"} when there is more than one
+parallel worker (\link{parallel_params}) and the image has at least
+\code{getOption("tilework.tiles_min_px", 15e6)} pixels per layer, else
+\code{"stream"}. Both routes give the same values and both keep memory
+within \code{memory_gb}; tiles only pay off when they run in parallel (on
+one worker they add per-tile overhead, about 40\% on an 8192^2 image).}
 
 \item{datatype}{character. Output GDAL datatype as in
 \code{\link[terra:writeRaster]{terra::writeRaster()}}. Integer types truncate toward zero and clip to
@@ -55,6 +63,10 @@ statistics pass.}
 \code{"tiles"} route.}
 
 \item{overwrite}{logical. Overwrite \code{filename}.}
+
+\item{dry_run}{logical. Return the plan (route, workers, pixels, number
+of blocks and their size, the reason for the route, the output file)
+without reading or writing anything.}
 }
 \value{
 A list with
@@ -65,6 +77,10 @@ without a statistics pass)
 \item \code{range}: data.frame of the output's per-layer \code{min} and \code{max}
 \item \code{route}: the route used
 }
+
+With \code{dry_run = TRUE}, a list with \code{route}, \code{reason}, \code{workers},
+\code{pixels}, \code{n_blocks}, \code{block} (rows x columns of the largest block) and
+\code{filename}.
 }
 \description{
 Run a chain of \code{\link[=pixelOp]{pixelOp()}}s over a raster and write the result to disk.

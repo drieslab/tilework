@@ -222,3 +222,44 @@ test_that("pixelOp fields read with $", {
     expect_identical(op$name, "box3")
     expect_identical(op$pad, 1L)
 })
+
+test_that("route = 'auto' uses tiles only with workers on a large image", {
+    r <- terra::rast(nrows = 60, ncols = 50, nlyrs = 2, vals = runif(6000),
+        extent = c(0, 50, 0, 60))
+    op <- pixelOp("double", kernel = function(v, ctx) v * 2)
+    seqp <- list(method = "sequential")
+    p <- rasterApply(r, op, parallel_params = seqp, dry_run = TRUE)
+    expect_identical(p$route, "stream")
+    expect_match(p$reason, "one worker")
+    expect_match(p$filename, "\\.tif$")
+    expect_false(file.exists(p$filename))
+    # more workers, but below the size crossover
+    local_mocked_bindings(.ra_workers = function(...) 4L)
+    p <- rasterApply(r, op, dry_run = TRUE)
+    expect_identical(p$route, "stream")
+    expect_match(p$reason, "too small")
+    withr::local_options(tilework.tiles_min_px = 1000)
+    p <- rasterApply(r, op, dry_run = TRUE, tile_size = 16L)
+    expect_identical(p$route, "tiles")
+    expect_identical(p$workers, 4L)
+    expect_match(p$filename, "\\.vrt$")
+    expect_identical(p$n_blocks, 16L)
+    # an explicit filename or route always wins
+    expect_identical(rasterApply(r, op, filename = tempfile(fileext = ".tif"),
+        dry_run = TRUE)$route, "stream")
+    expect_identical(rasterApply(r, op, route = "stream",
+        dry_run = TRUE)$reason, "requested")
+})
+
+test_that("the auto tiles route gives the stream route's values", {
+    r <- terra::rast(nrows = 60, ncols = 50, nlyrs = 2, vals = runif(6000),
+        extent = c(0, 50, 0, 60))
+    op <- pixelOp("plus1", kernel = function(v, ctx) v + 1)
+    s <- rasterApply(r, op, parallel_params = list(method = "sequential"))
+    local_mocked_bindings(.ra_workers = function(...) 2L)
+    withr::local_options(tilework.tiles_min_px = 1000)
+    t <- rasterApply(r, op, tile_size = 16L,
+        parallel_params = list(method = "sequential"))
+    expect_identical(t$route, "tiles")
+    expect_equal(terra::values(t$raster), terra::values(s$raster))
+})
