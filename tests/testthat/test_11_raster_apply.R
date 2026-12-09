@@ -63,7 +63,7 @@ test_that("a neighbourhood op matches the reference on every route", {
     r <- .ra_img()
     ref <- lapply(.as_layers(r), .box3_ref)
     # stream with tiny row blocks (memory_gb forces many blocks)
-    s <- rasterApply(r, .box3_op(), memory_gb = 1e-6)
+    s <- rasterApply(r, .box3_op(), memory_gb = 1e-6, route = "stream")
     expect_equal(s$route, "stream")
     expect_equal(.as_layers(s$raster), ref, tolerance = 1e-6)
     expect_equal(names(s$raster), names(r))
@@ -308,4 +308,73 @@ test_that("rasterApply decodes with GDAL threads unless set, and writes band-int
     expect_identical(seen, "ALL_CPUS")
     expect_identical(terra::getGDALconfig("GDAL_NUM_THREADS")[[1L]], "")
     expect_true(any(grepl("INTERLEAVE=BAND", terra::describe(f))))
+})
+
+# ---- I/O plan: read mode, alignment, route by layout ------------------------
+
+.ra_write_layout <- function(interleave, nr = 600, nc = 300, nl = 3,
+    block = 128) {
+    r <- terra::rast(nrows = nr, ncols = nc, nlyrs = nl,
+        extent = c(0, nc, 0, nr))
+    set.seed(3)
+    terra::values(r) <- sample(0:4000, nr * nc * nl, TRUE)
+    names(r) <- paste0("l", seq_len(nl))
+    f <- tempfile(fileext = ".tif")
+    terra::writeRaster(r, f, datatype = "INT2U", NAflag = NA,
+        gdal = c("TILED=YES", sprintf("BLOCKXSIZE=%d", block),
+            sprintf("BLOCKYSIZE=%d", block), paste0("INTERLEAVE=", interleave)))
+    terra::rast(f)
+}
+
+test_that("read mode follows the file's interleave; values do not", {
+    op <- pixelOp("plus", function(v, ctx) v + 1L)
+    band <- .ra_write_layout("BAND")
+    pix <- .ra_write_layout("PIXEL")
+    expect_identical(rasterApply(band, op, dry_run = TRUE)$io$read, "layers")
+    expect_identical(rasterApply(pix, op, dry_run = TRUE)$io$read, "block")
+    mem <- terra::rast(nrows = 5, ncols = 5, nlyrs = 2, vals = 1:50)
+    expect_identical(rasterApply(mem, op, dry_run = TRUE)$io$read, "block")
+    a <- rasterApply(pix, op, datatype = "INT2U", read = "layers")$raster
+    b <- rasterApply(pix, op, datatype = "INT2U", read = "block")$raster
+    expect_identical(terra::values(a), terra::values(b))
+    expect_equal(as.numeric(terra::values(a)),
+        as.numeric(terra::values(pix)) + 1)
+})
+
+test_that("stream blocks are whole multiples of the source tile height", {
+    band <- .ra_write_layout("BAND", nr = 1000, nc = 200, nl = 2, block = 128)
+    op <- pixelOp("id", function(v, ctx) v)
+    # ~300 rows fit: aligned down to 256
+    gb <- 300 * 200 * 2 * 32 / 2^30
+    d <- rasterApply(band, op, memory_gb = gb, route = "stream",
+        dry_run = TRUE)
+    expect_identical(unname(d$block[["rows"]]) %% 128, 0)
+    expect_identical(d$io$source_tile_rows, 128L)
+})
+
+test_that("auto takes tiles when a stream run's cache would not fit", {
+    band <- .ra_write_layout("BAND", nr = 1000, nc = 2000, nl = 3,
+        block = 512)
+    op <- pixelOp("id", function(v, ctx) v)
+    d <- rasterApply(band, op, memory_gb = 0.005, dry_run = TRUE)
+    expect_identical(d$route, "tiles")
+    expect_match(d$reason, "GDAL cache")
+    d2 <- rasterApply(band, op, memory_gb = 1, dry_run = TRUE)
+    expect_identical(d2$route, "stream")
+    expect_gte(d2$io$cache_mb, 512)
+    # tiles and stream give the same values
+    a <- rasterApply(band, op, datatype = "INT2U", memory_gb = 0.005)$raster
+    b <- rasterApply(band, op, datatype = "INT2U", route = "stream")$raster
+    expect_identical(terra::values(a), terra::values(b))
+})
+
+test_that("tile workers share the threads; NUM_THREADS added unless given", {
+    expect_identical(tilework:::.ra_threads("tiles", 1L), "ALL_CPUS")
+    n <- parallel::detectCores(logical = TRUE)
+    expect_identical(tilework:::.ra_threads("tiles", 4L),
+        as.character(max(1L, n %/% 4L)))
+    op <- pixelOp("id", function(v, ctx) v)
+    r <- terra::rast(nrows = 5, ncols = 5, vals = 1:25)
+    d <- rasterApply(r, op, dry_run = TRUE, gdal = c("NUM_THREADS=2"))
+    expect_identical(sum(grepl("NUM_THREADS", d$io$gdal)), 1L)
 })
