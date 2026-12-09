@@ -277,13 +277,53 @@ setMethod(
         col = b[[1L]], ncols = b[[2L]] - b[[1L]] + 1L, mat = TRUE)
 }
 
+# A raster opened for window reads one layer at a time. terra's
+# readValues() on many layers holds a double copy of all of them on top of
+# the result (measured ~13x an integer block); layer by layer that transient
+# is one layer's, and the block is filled in place. Stop with
+# .px_layer_reader_stop().
+.px_layer_reader <- function(x) {
+    layers <- lapply(seq_len(terra::nlyr(x)), function(k) {
+        l <- x[[k]]
+        terra::readStart(l)
+        l
+    })
+    list(x = x, layers = layers)
+}
+
+.px_layer_reader_stop <- function(rd) {
+    for (l in rd$layers) try(terra::readStop(l), silent = TRUE)
+    invisible()
+}
+
+# .px_read_window() through a layer reader: same matrix (integer when every
+# layer reads as integer), one layer read at a time
+.px_read_layers <- function(rd, b) {
+    nr <- b[[4L]] - b[[3L]] + 1L
+    nc <- b[[2L]] - b[[1L]] + 1L
+    v <- NULL
+    for (k in seq_along(rd$layers)) {
+        vk <- terra::readValues(rd$layers[[k]], row = b[[3L]], nrows = nr,
+            col = b[[1L]], ncols = nc)
+        if (is.null(v)) {
+            v <- matrix(vector(typeof(vk), length(vk)), length(vk),
+                length(rd$layers), dimnames = list(NULL, names(rd$x)))
+        } else if (!is.integer(vk) && is.integer(v)) {
+            storage.mode(v) <- "double"
+        }
+        v[, k] <- vk
+    }
+    v
+}
+
 # Pixels of pixel bounds `bound`, which may reach past the image, as a
 # row-major cells x layers matrix; outside pixels repeat the nearest edge
-# pixel (replicated borders, as image filters expect).
-.px_read_replicate <- function(x, bound) {
+# pixel (replicated borders, as image filters expect). `read(x, b)` reads an
+# in-image window (default: all layers in one terra call).
+.px_read_replicate <- function(x, bound, read = .px_read_window) {
     bound <- as.integer(bound)
     b <- .px_clamp(bound, dim(x))
-    v <- .px_read_window(x, b)
+    v <- read(x, b)
     if (identical(b, bound)) return(v)
     rr <- seq.int(bound[[3L]], bound[[4L]])
     cc <- seq.int(bound[[1L]], bound[[2L]])

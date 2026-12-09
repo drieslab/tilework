@@ -251,11 +251,18 @@ pixelOpLayers <- function(op, layers) {
 #'   a tile with its halo would not fit `memory_gb`.
 #' @param memory_gb numeric. Memory budget for a block: row blocks of the
 #'   `"stream"` route are sized to it, and tiles of the `"tiles"` route
-#'   (per worker) are kept within it.
+#'   (per worker) are kept within it. Default
+#'   `getOption("tilework.memory_gb", 1)`: on a 33-layer 8192 x 8192 image
+#'   1 GB peaked at 1.1 GB for the whole process and 4 GB at 3.8 GB, 7%
+#'   faster.
 #' @param gdal character. GDAL creation options for the GeoTIFF(s). The
-#'   default compresses with all CPUs. While writing, GDAL's block cache is
-#'   bounded to `getOption("tilework.gdal_cache_mb", 512)` MB (GDAL's own
-#'   default is 5% of RAM, per process); `NULL` leaves it as it is.
+#'   default compresses with all CPUs and stores each layer separately
+#'   (`INTERLEAVE=BAND`), so a later read of some layers does not decompress
+#'   all of them. While it runs, rasterApply() bounds GDAL's block cache to
+#'   `getOption("tilework.gdal_cache_mb", 512)` MB (GDAL's own default is 5%
+#'   of RAM, per process; `NULL` leaves it) and, unless `GDAL_NUM_THREADS` is
+#'   set, decodes with `getOption("tilework.gdal_threads", "ALL_CPUS")`
+#'   (`NULL` leaves it).
 #' @param stats optional list with the reduced statistics of each op, as
 #'   returned by an earlier call. Ops with a non-`NULL` entry skip their
 #'   statistics pass.
@@ -296,9 +303,10 @@ pixelOpLayers <- function(op, layers) {
 #' @export
 rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     route = c("auto", "stream", "tiles"), datatype = "FLT4S",
-    tile_size = 1024L, memory_gb = getOption("tilework.memory_gb", 4),
+    tile_size = 1024L, memory_gb = getOption("tilework.memory_gb", 1),
     gdal = c("COMPRESS=DEFLATE", "NUM_THREADS=ALL_CPUS", "TILED=YES",
-        "BLOCKXSIZE=512", "BLOCKYSIZE=512", "BIGTIFF=IF_SAFER"),
+        "BLOCKXSIZE=512", "BLOCKYSIZE=512", "INTERLEAVE=BAND",
+        "BIGTIFF=IF_SAFER"),
     stats = NULL, parallel_params = list(), overwrite = TRUE,
     dry_run = FALSE) {
     route <- match.arg(route)
@@ -362,6 +370,9 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
                 cols = max(blocks[, "c1"] - blocks[, "c0"] + 1L)),
             filename = filename))
     }
+    # bounded block cache and threaded decoding for every pass below
+    .ra_gdal_cache(getOption("tilework.gdal_cache_mb", 512))
+    .ra_gdal_threads(getOption("tilework.gdal_threads", "ALL_CPUS"))
     parallel <- route == "tiles"
     src <- if (parallel) rasterSpec(x) else NULL
     geom <- .ra_geom(x)
@@ -389,7 +400,6 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     }
 
     dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
-    .ra_gdal_cache(getOption("tilework.gdal_cache_mb", 512))
     proc <- .ra_process_block(ops, stats_out, datatype)
     res <- if (route == "tiles") {
         .ra_write_tiles(x, src, blocks, proc, filename, datatype, gdal,
@@ -492,28 +502,30 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     H <- terra::nrow(x)
     W <- terra::ncol(x)
     pad <- attr(blocks, "pad")
-    one <- function(r, i) {
+    # rd: a layer reader (.px_layer_reader), so a block's read transient is
+    # one layer's, not every layer's
+    one <- function(rd, i) {
         b <- blocks[i, ]
         # the block with its halo, borders replicated past the image
-        v <- .px_read_replicate(r, c(b[["c0"]] - pad, b[["c1"]] + pad,
-            b[["r0"]] - pad, b[["r1"]] + pad))
+        v <- .px_read_replicate(rd$x, c(b[["c0"]] - pad, b[["c1"]] + pad,
+            b[["r0"]] - pad, b[["r1"]] + pad),
+            read = function(x, w) .px_read_layers(rd, w))
         p <- list(v = v, nrow = b[["r1"]] - b[["r0"]] + 1L + 2L * pad,
             ncol = b[["c1"]] - b[["c0"]] + 1L + 2L * pad)
         ctx <- list(nrow = p$nrow, ncol = p$ncol, pad = pad, H = H, W = W,
-            names = names(r), i = i, r0 = b[["r0"]], r1 = b[["r1"]],
+            names = names(rd$x), i = i, r0 = b[["r0"]], r1 = b[["r1"]],
             c0 = b[["c0"]], c1 = b[["c1"]])
         fun(p$v, ctx, .ra_core_index(p$nrow, p$ncol, pad))
     }
     if (!parallel) {
-        terra::readStart(x)
-        on.exit(try(terra::readStop(x), silent = TRUE), add = TRUE)
-        return(lapply(seq_len(nrow(blocks)), function(i) one(x, i)))
+        rd <- .px_layer_reader(x)
+        on.exit(.px_layer_reader_stop(rd), add = TRUE)
+        return(lapply(seq_len(nrow(blocks)), function(i) one(rd, i)))
     }
     worker <- function(i) {
-        r <- rasterFromSpec(src)
-        terra::readStart(r)
-        on.exit(try(terra::readStop(r), silent = TRUE), add = TRUE)
-        one(r, i)
+        rd <- .px_layer_reader(rasterFromSpec(src))
+        on.exit(.px_layer_reader_stop(rd), add = TRUE)
+        one(rd, i)
     }
     do.call(.par_lapply, c(
         list(X = seq_len(nrow(blocks)), FUN = worker),
@@ -597,6 +609,19 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     invisible()
 }
 
+# Multithreaded decoding (GDAL_NUM_THREADS) for the rest of the calling
+# function, unless the user set it; restored (unset) after.
+.ra_gdal_threads <- function(threads, envir = parent.frame()) {
+    if (is.null(threads)) return(invisible())
+    if (nzchar(terra::getGDALconfig("GDAL_NUM_THREADS")[[1L]])) {
+        return(invisible())
+    }
+    terra::setGDALconfig("GDAL_NUM_THREADS", as.character(threads))
+    do.call(on.exit, list(quote(terra::setGDALconfig("GDAL_NUM_THREADS", "")),
+        add = TRUE), envir = envir)
+    invisible()
+}
+
 # per-block work shared by both writers: run the chain, crop the halo, cast
 .ra_process_block <- function(ops, stats, datatype) {
     force(ops)
@@ -612,6 +637,24 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 .ra_nodata <- function(datatype) {
     # integer outputs keep every value (no value is reserved as nodata)
     if (is.null(.ra_int_range(datatype))) list() else list(NAflag = NA)
+}
+
+# Write rows r0..r1 (a full-width block, row-major pixels x layers) in slices
+# of at most `max_mb`: terra::writeValues() converts what it is given to
+# doubles in one piece, so its transient follows the slice, not the block.
+.ra_write_rows <- function(template, v, r0, r1,
+    max_mb = getOption("tilework.write_slice_mb", 64)) {
+    n <- r1 - r0 + 1L
+    W <- nrow(v) %/% n
+    step <- max(1L, as.integer(floor(max_mb * 2^20 /
+        (as.numeric(W) * ncol(v) * 8))))
+    if (step >= n) return(terra::writeValues(template, v, r0, n))
+    for (s in seq.int(0L, n - 1L, by = step)) {
+        k <- min(step, n - s)
+        terra::writeValues(template,
+            v[seq.int(s * W + 1L, (s + k) * W), , drop = FALSE], r0 + s, k)
+    }
+    invisible(TRUE)
 }
 
 # "stream": row blocks written in order into one GeoTIFF; one block resident
@@ -636,8 +679,7 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
                     .ra_nodata(datatype)))
                 open <<- TRUE
             }
-            terra::writeValues(template, b$out, ctx$r0,
-                ctx$r1 - ctx$r0 + 1L)
+            .ra_write_rows(template, b$out, ctx$r0, ctx$r1)
             b$rng
         })
     terra::writeStop(template)

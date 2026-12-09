@@ -1,8 +1,12 @@
 # tilework (development version)
 
-## Faster, smaller streaming writes (1.0.0.9007)
+## Bounded memory for raster processing (1.0.0.9007)
 
-* `rasterApply()` compresses with all CPUs by default (`NUM_THREADS=ALL_CPUS` in `gdal`) and bounds GDAL's block cache to `getOption("tilework.gdal_cache_mb", 512)` MB while it runs (GDAL's default is 5% of RAM per process). Block ranges skip their NA-free copy, and in-range blocks cast to an integer datatype in one copy. On a 33-channel 8192 x 8192 COMET core, autofluorescence subtraction went from 220 s and a 13.7 GB peak footprint to 115 s and 7.2 GB (`memory_gb = 1`: 152 s, 2.6 GB).
+* `rasterApply()` reads a block one layer at a time into one preallocated matrix and writes it in slices of `getOption("tilework.write_slice_mb", 64)` MB. terra's `readValues()` on many layers held a double copy of all of them (~13x an integer block) and `writeValues()` converts what it gets to doubles in one piece, so peak memory followed neither `memory_gb` nor the image.
+* Output is band-interleaved by default (`INTERLEAVE=BAND` in `gdal`): reading some layers of a pixel-interleaved file decompresses all of them (per-cell means over 31 layers: 290 s pixel- vs 36 s band-interleaved).
+* While it runs, `rasterApply()` bounds GDAL's block cache to `getOption("tilework.gdal_cache_mb", 512)` MB (GDAL's default is 5% of RAM per process) and decodes with `GDAL_NUM_THREADS = getOption("tilework.gdal_threads", "ALL_CPUS")` unless that is set; DEFLATE uses all CPUs. Block ranges skip their NA-free copy; in-range blocks cast to an integer datatype in one copy.
+* `memory_gb` defaults to 1 (was 4).
+* On a 33-channel 8192 x 8192 COMET core, autofluorescence subtraction went from 220 s and a 13.7 GB peak footprint to 86 s and 1.1 GB for the whole process (the mifr prototype: 79 s, 1.1 GB).
 
 ## Automatic route (1.0.0.9007)
 
