@@ -6,7 +6,12 @@
 * Output is band-interleaved by default (`INTERLEAVE=BAND` in `gdal`): reading some layers of a pixel-interleaved file decompresses all of them (per-cell means over 31 layers: 290 s pixel- vs 36 s band-interleaved).
 * While it runs, `rasterApply()` bounds GDAL's block cache to `getOption("tilework.gdal_cache_mb", 512)` MB (GDAL's default is 5% of RAM per process) and decodes with `GDAL_NUM_THREADS = getOption("tilework.gdal_threads", "ALL_CPUS")` unless that is set; DEFLATE uses all CPUs. Block ranges skip their NA-free copy; in-range blocks cast to an integer datatype in one copy.
 * `memory_gb` defaults to 1 (was 4).
-* On a 33-channel 8192 x 8192 COMET core, autofluorescence subtraction went from 220 s and a 13.7 GB peak footprint to 86 s and 1.1 GB for the whole process (the mifr prototype: 79 s, 1.1 GB).
+* I/O is planned from the input's file layout, reported by `dry_run` (`io`) and overridable:
+  * `read = "auto"` reads one layer at a time when layers are stored apart (band-interleaved, one page or file per layer, VRTs of those) and all layers in one read when they share tiles (pixel-interleaved, e.g. RGB) or the raster is in memory. A 31-layer pixel-interleaved image: 71 s by block vs 247 s by layer.
+  * Stream blocks are whole multiples of the source's tile height when the budget allows; tiles that alignment shortens widen instead. VRTs report their sources' tile size.
+  * `route = "auto"` takes the tiles route when a stream run would need a GDAL cache larger than `memory_gb` (a row of source and output tiles on a wide image); one worker reuses one reader across tiles. A 2048 x 44643 x 33 strip of a COMET slide: tiles 111 s / 1.1 GB (4 workers 53 s / ~3.4 GB in total) vs a forced stream 119 s / 4.6 GB.
+  * GDAL's cache is sized to what a stream run needs (at least `tilework.gdal_cache_mb`) and set in every worker; threads (`tilework.gdal_threads`) are shared among tile workers. `NUM_THREADS` is no longer in the default `gdal` but added from the plan unless given.
+* On a 33-channel 8192 x 8192 COMET core, autofluorescence subtraction went from 220 s and a 13.7 GB peak footprint to 82 s and 1.0 GB for the whole process (`memory_gb = 4`: 73 s, 1.8 GB; the mifr prototype: 79 s, 1.15 GB).
 
 ## Automatic route (1.0.0.9007)
 

@@ -225,6 +225,22 @@ pixelOpLayers <- function(op, layers) {
 #' sides; outside the image the border pixels are replicated. Results do not
 #' depend on the route, the block size or the number of workers.
 #'
+#' @section I/O:
+#' How a raster is best read and written depends on its file, so
+#' `rasterApply()` looks first (all choices are in `dry_run`'s `io`):
+#' * read mode, see `read`.
+#' * stream blocks are whole multiples of the source's tile height, so no
+#'   tile is decoded twice. When one row of the source's tiles does not fit
+#'   `memory_gb` (wide images), `route = "auto"` takes the tiles route.
+#' * threads: decoding (`GDAL_NUM_THREADS`, unless set) and compression
+#'   (`NUM_THREADS`) use `getOption("tilework.gdal_threads", "ALL_CPUS")`
+#'   in one process; on the tiles route the workers share the CPUs.
+#'   `NULL` leaves GDAL's settings.
+#' * GDAL's block cache (default 5% of RAM per process) is set to
+#'   `getOption("tilework.gdal_cache_mb", 512)` MB while it runs, in every
+#'   worker, and raised on the stream route to hold one row of output tiles
+#'   (GDAL keeps partial tiles until they are complete). `NULL` leaves it.
+#'
 #' Ops with a `stats` pass get one extra read of the image each (running the
 #' part of the chain before them), so their statistics are of their actual
 #' input. Pass `stats` from an earlier call to reuse them instead, for
@@ -256,13 +272,14 @@ pixelOpLayers <- function(op, layers) {
 #'   1 GB peaked at 1.1 GB for the whole process and 4 GB at 3.8 GB, 7%
 #'   faster.
 #' @param gdal character. GDAL creation options for the GeoTIFF(s). The
-#'   default compresses with all CPUs and stores each layer separately
-#'   (`INTERLEAVE=BAND`), so a later read of some layers does not decompress
-#'   all of them. While it runs, rasterApply() bounds GDAL's block cache to
-#'   `getOption("tilework.gdal_cache_mb", 512)` MB (GDAL's own default is 5%
-#'   of RAM, per process; `NULL` leaves it) and, unless `GDAL_NUM_THREADS` is
-#'   set, decodes with `getOption("tilework.gdal_threads", "ALL_CPUS")`
-#'   (`NULL` leaves it).
+#'   default stores each layer separately (`INTERLEAVE=BAND`), so a later
+#'   read of some layers does not decompress all of them; for an RGB image
+#'   meant for other viewers, pass `INTERLEAVE=PIXEL`. `NUM_THREADS` is
+#'   added unless given (see Details: I/O).
+#' @param read `"auto"`, `"layers"` or `"block"`. How blocks are read:
+#'   one layer at a time (memory of one layer's read, best when layers are
+#'   stored apart) or all layers in one read (best when layers share each
+#'   tile, e.g. pixel-interleaved RGB). `"auto"` decides from the file.
 #' @param stats optional list with the reduced statistics of each op, as
 #'   returned by an earlier call. Ops with a non-`NULL` entry skip their
 #'   statistics pass.
@@ -280,8 +297,9 @@ pixelOpLayers <- function(op, layers) {
 #'   * `route`: the route used
 #'
 #'   With `dry_run = TRUE`, a list with `route`, `reason`, `workers`,
-#'   `pixels`, `n_blocks`, `block` (rows x columns of the largest block) and
-#'   `filename`.
+#'   `pixels`, `n_blocks`, `block` (rows x columns of the largest block),
+#'   `filename` and `io` (read mode and why, the source's tile height,
+#'   threads, cache in MB and the GDAL creation options).
 #' @seealso [pixelOp()], [pixelOpLayers()]
 #' @examples
 #' r <- terra::rast(nrows = 50, ncols = 40, nlyrs = 2,
@@ -304,12 +322,12 @@ pixelOpLayers <- function(op, layers) {
 rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     route = c("auto", "stream", "tiles"), datatype = "FLT4S",
     tile_size = 1024L, memory_gb = getOption("tilework.memory_gb", 1),
-    gdal = c("COMPRESS=DEFLATE", "NUM_THREADS=ALL_CPUS", "TILED=YES",
-        "BLOCKXSIZE=512", "BLOCKYSIZE=512", "INTERLEAVE=BAND",
-        "BIGTIFF=IF_SAFER"),
+    gdal = c("COMPRESS=DEFLATE", "TILED=YES", "BLOCKXSIZE=512",
+        "BLOCKYSIZE=512", "INTERLEAVE=BAND", "BIGTIFF=IF_SAFER"),
     stats = NULL, parallel_params = list(), overwrite = TRUE,
-    dry_run = FALSE) {
+    read = c("auto", "layers", "block"), dry_run = FALSE) {
     route <- match.arg(route)
+    read <- match.arg(read)
     checkmate::assert_flag(dry_run)
     if (methods::is(ops, "pixelOp")) ops <- list(ops)
     if (!length(ops) ||
@@ -330,10 +348,23 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     if (!is.null(layers)) x <- x[[layers]]
 
     workers <- .ra_workers(parallel_params)
+    H <- terra::nrow(x)
+    W <- terra::ncol(x)
+    pad <- sum(vapply(ops, function(op) op@pad, integer(1L)))
+    mem <- max(vapply(ops, function(op) op@mem, numeric(1L)))
+    budget <- memory_gb * 2^30 / mem
+    layout <- .ra_layout(x)
+    unit <- .ra_src_block_rows(layout)
+    # cache a stream run needs; it fits when within memory_gb
+    s_blocks <- .ra_blocks("stream", H, W, terra::nlyr(x), tile_size, pad,
+        budget = budget, unit = unit)
+    cache_need <- .ra_stream_cache_mb(layout, s_blocks, unit, H, W,
+        terra::nlyr(x), datatype, gdal)
+    row_fits <- cache_need <= memory_gb * 1024
     reason <- "requested"
     if (route == "auto") {
-        auto <- .ra_auto_route(filename, workers,
-            as.numeric(terra::nrow(x)) * terra::ncol(x))
+        auto <- .ra_auto_route(filename, workers, as.numeric(H) * W,
+            row_fits = row_fits)
         route <- auto$route
         reason <- auto$reason
     }
@@ -357,22 +388,23 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
             call. = FALSE)
     }
 
-    H <- terra::nrow(x)
-    W <- terra::ncol(x)
-    pad <- sum(vapply(ops, function(op) op@pad, integer(1L)))
-    mem <- max(vapply(ops, function(op) op@mem, numeric(1L)))
     blocks <- .ra_blocks(route, H, W, terra::nlyr(x), tile_size, pad,
-        budget = memory_gb * 2^30 / mem)
+        budget = budget, unit = unit)
+    io <- .ra_io_plan(x, route, workers, layout, read, blocks, datatype,
+        gdal, W, cache_need)
+    gdal <- io$gdal
     if (dry_run) {
         return(list(route = route, reason = reason, workers = workers,
             pixels = as.numeric(H) * W, n_blocks = nrow(blocks),
             block = c(rows = max(blocks[, "r1"] - blocks[, "r0"] + 1L),
                 cols = max(blocks[, "c1"] - blocks[, "c0"] + 1L)),
-            filename = filename))
+            filename = filename, io = io[c("read", "read_reason",
+                "source_tile_rows", "threads", "cache_mb", "gdal")]))
     }
-    # bounded block cache and threaded decoding for every pass below
-    .ra_gdal_cache(getOption("tilework.gdal_cache_mb", 512))
-    .ra_gdal_threads(getOption("tilework.gdal_threads", "ALL_CPUS"))
+    # block cache and threaded decoding for every pass below (this process)
+    .ra_gdal_cache(io$cache_mb)
+    .ra_gdal_threads(io$threads)
+    attr(blocks, "io") <- io
     parallel <- route == "tiles"
     src <- if (parallel) rasterSpec(x) else NULL
     geom <- .ra_geom(x)
@@ -421,19 +453,214 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 
 # * internals ####
 
+# * I/O plan ####
+#
+# How a raster is best read and written depends on how its file stores the
+# pixels, so rasterApply() looks before it reads:
+# * read: "layers" (one layer at a time; terra's multi-layer readValues()
+#   holds a double copy of every layer, ~13x an integer block) when each
+#   layer is stored apart (one band per file or page, INTERLEAVE=BAND);
+#   "block" (all layers in one read) when layers share each tile
+#   (INTERLEAVE=PIXEL, e.g. RGB), where a per-layer read decodes every tile
+#   once per layer, and for in-memory rasters.
+# * blocks: stream blocks are whole multiples of the source's tile height,
+#   so no tile is decoded twice. When one row of tiles does not fit
+#   memory_gb (wide images), "auto" takes the tiles route, which writes
+#   each output tile whole instead of holding a row of partial ones.
+# * threads: decoding (GDAL_NUM_THREADS) and DEFLATE (NUM_THREADS) use
+#   tilework.gdal_threads (all CPUs) in one process; tile workers share the
+#   CPUs.
+# * cache: GDAL's block cache is bounded to tilework.gdal_cache_mb, raised
+#   to hold one row of output tiles when a stream write needs that.
+# Every choice is in dry_run's `io` and can be overridden (`read`, `gdal`,
+# options).
+
+# GDAL layout of each file behind `x`: tile size, bands, interleave, bytes
+# per value. NULL for an in-memory raster.
+.ra_layout <- function(x) {
+    f <- unique(terra::sources(x))
+    f <- f[nzchar(f)]
+    if (!length(f)) return(NULL)
+    lapply(f, function(file) {
+        d <- tryCatch(suppressWarnings(terra::describe(file)),
+            error = function(e) character(0L))
+        blk <- regmatches(d, regexpr("Block=[0-9]+x[0-9]+", d))
+        blk <- if (length(blk)) {
+            as.integer(strsplit(sub("Block=", "", blk[[1L]]), "x")[[1L]])
+        } else {
+            c(NA_integer_, NA_integer_)
+        }
+        il <- regmatches(d, regexpr("INTERLEAVE=[A-Z]+", d))
+        if (grepl("\\.vrt$", file, ignore.case = TRUE)) {
+            # a VRT reports its own 128-px blocks: use its sources'
+            v <- .ra_vrt_sources(file)
+            if (!is.na(v$block_rows)) blk <- c(v$block_cols, v$block_rows)
+            il <- v$interleave
+        }
+        ty <- regmatches(d, regexpr("Type=[A-Za-z0-9]+", d))
+        ty <- if (length(ty)) sub("Type=", "", ty[[1L]]) else ""
+        list(file = file,
+            bytes = switch(ty, Byte = , Int8 = 1, UInt16 = , Int16 = 2,
+                UInt32 = , Int32 = , Float32 = 4, Float64 = 8, 4),
+            bands = sum(grepl("^Band [0-9]+ ", d)),
+            block_cols = blk[[1L]], block_rows = blk[[2L]],
+            interleave = if (length(il)) sub("INTERLEAVE=", "", il[[1L]]) else
+                NA_character_)
+    })
+}
+
+# Tile size and interleave of the files behind a VRT (the first source
+# file's layout; GTIFF_DIR pages and single-band files store layers apart).
+.ra_vrt_sources <- function(file) {
+    x <- tryCatch(readLines(file, warn = FALSE), error = function(e) "")
+    x <- paste(x, collapse = "\n")
+    num <- function(tag) {
+        m <- regmatches(x, gregexpr(paste0(tag, '="[0-9]+"'), x))[[1L]]
+        if (!length(m)) return(NA_integer_)
+        max(as.integer(gsub("[^0-9]", "", m)))
+    }
+    src <- regmatches(x, gregexpr("<SourceFilename[^>]*>[^<]+", x))[[1L]]
+    src <- unique(sub("^<SourceFilename[^>]*>", "", src))
+    il <- NA_character_
+    if (length(src)) {
+        f1 <- src[[1L]]
+        if (grepl("^GTIFF_DIR:", f1)) {
+            il <- "BAND"
+        } else {
+            if (!grepl("^/", f1)) f1 <- file.path(dirname(file), f1)
+            d <- tryCatch(suppressWarnings(terra::describe(f1)),
+                error = function(e) character(0L))
+            m <- regmatches(d, regexpr("INTERLEAVE=[A-Z]+", d))
+            nb <- sum(grepl("^Band [0-9]+ ", d))
+            il <- if (nb == 1L) "BAND" else if (length(m)) {
+                sub("INTERLEAVE=", "", m[[1L]])
+            } else {
+                NA_character_
+            }
+        }
+    }
+    list(block_rows = num("BlockYSize"), block_cols = num("BlockXSize"),
+        interleave = il)
+}
+
+# read mode: "layers" or "block", and why
+.ra_read_mode <- function(layout, read) {
+    if (read != "auto") return(list(mode = read, reason = "requested"))
+    if (is.null(layout)) {
+        return(list(mode = "block", reason = "in memory"))
+    }
+    apart <- vapply(layout, function(l) {
+        l$bands <= 1L || identical(l$interleave, "BAND")
+    }, logical(1L))
+    if (all(apart)) {
+        return(list(mode = "layers",
+            reason = "each layer stored apart (band-interleaved or one per file)"))
+    }
+    il <- unique(vapply(layout[!apart], function(l) l$interleave %|na|%
+        "unknown", character(1L)))
+    list(mode = "block", reason = sprintf(
+        "layers share tiles (interleave %s): one read per block",
+        paste(il, collapse = "/")))
+}
+
+`%|na|%` <- function(a, b) if (length(a) != 1L || is.na(a)) b else a
+
+# tile height of the sources (rows a stream block should be a multiple of)
+.ra_src_block_rows <- function(layout) {
+    if (is.null(layout)) return(1L)
+    r <- vapply(layout, function(l) l$block_rows %|na|% 1L, integer(1L))
+    max(1L, r)
+}
+
+.ra_gdal_opt <- function(gdal, key) {
+    m <- grep(paste0("^", key, "="), gdal, value = TRUE, ignore.case = TRUE)
+    if (length(m)) sub("^[^=]*=", "", m[[1L]]) else NULL
+}
+
+.ra_bytes <- function(datatype) {
+    switch(toupper(datatype), INT1U = , INT1S = 1, INT2U = , INT2S = 2,
+        INT4U = , INT4S = , FLT4S = 4, FLT8S = 8, 4)
+}
+
+# threads per process: all CPUs in one, shared among tile workers
+.ra_threads <- function(route, workers) {
+    t <- getOption("tilework.gdal_threads", "ALL_CPUS")
+    if (is.null(t)) return(NULL)
+    if (route == "tiles" && workers > 1L) {
+        n <- if (identical(toupper(t), "ALL_CPUS")) {
+            parallel::detectCores(logical = TRUE)
+        } else {
+            as.integer(t)
+        }
+        return(as.character(max(1L, n %/% workers)))
+    }
+    as.character(t)
+}
+
+# GDAL cache (MB) a stream run needs so that no tile is decoded or written
+# twice: GDAL holds a row of output tiles until rows of later writes
+# complete it, and, when blocks are not whole multiples of the source's
+# tile height, a row of source tiles (every layer) that the next block
+# reads again.
+.ra_stream_cache_mb <- function(layout, blocks, unit, H, W, nlyr, datatype,
+    gdal) {
+    rows <- blocks[, "r1"] - blocks[, "r0"] + 1L
+    aligned <- unit <= 1L || all(rows[-length(rows)] %% unit == 0L)
+    src_bytes <- if (is.null(layout)) 0 else
+        max(vapply(layout, `[[`, numeric(1L), "bytes"))
+    read_need <- if (aligned) 0 else as.numeric(W) * unit * nlyr * src_bytes
+    out_rows <- as.integer(.ra_gdal_opt(gdal, "BLOCKYSIZE") %||% 1L)
+    write_need <- as.numeric(W) * min(out_rows, H) * nlyr *
+        .ra_bytes(datatype)
+    ceiling(1.25 * (read_need + write_need) / 2^20)
+}
+
+# The I/O settings for one run (see "I/O plan" above).
+.ra_io_plan <- function(x, route, workers, layout, read, blocks, datatype,
+    gdal, W, cache_need) {
+    rm <- .ra_read_mode(layout, read)
+    threads <- .ra_threads(route, workers)
+    if (!is.null(threads) && is.null(.ra_gdal_opt(gdal, "NUM_THREADS"))) {
+        gdal <- c(gdal, paste0("NUM_THREADS=", threads))
+    }
+    cache <- getOption("tilework.gdal_cache_mb", 512)
+    if (!is.null(cache) && route == "stream") {
+        cache <- max(cache, cache_need)
+    }
+    list(read = rm$mode, read_reason = rm$reason, workers = workers,
+        source_tile_rows = .ra_src_block_rows(layout), threads = threads,
+        cache_mb = cache, gdal = gdal)
+}
+
 # Blocks as a 4-column integer matrix of halo-free core windows
 # (r0, r1, c0, c1), 1-based and inclusive, with the chain's halo as
 # attribute "pad". "stream" uses full-width row
 # blocks sized to the memory budget, "tiles" square tiles.
-.ra_blocks <- function(route, H, W, nlyr, tile_size, pad, budget) {
+.ra_blocks <- function(route, H, W, nlyr, tile_size, pad, budget,
+    unit = 1L) {
     # a block and its halo: input + output + two working copies, as doubles
     bytes_per_px <- max(1, nlyr) * 8 * 4
+    # whole multiples of the source's tile edge when they fit, so no tile
+    # is decoded twice
+    align <- function(n) if (n >= unit) (n %/% unit) * unit else n
     if (route == "tiles") {
         fit <- as.integer(floor(sqrt(budget / bytes_per_px))) - 2L * pad
-        nr <- nc <- max(1L, min(tile_size, fit))
+        edge <- max(1L, min(tile_size, fit))
+        nr <- align(edge)
+        nc <- nr
+        if (nr < edge) {
+            # aligned down, a tile widens to use the rest of the budget
+            # (fewer tiles, each still read and written once)
+            wide <- as.integer(floor(budget / bytes_per_px /
+                (nr + 2 * pad))) - 2L * pad
+            nc <- align(max(nr, min(2L * tile_size, wide)))
+        }
+        nr <- min(nr, H)
+        nc <- min(nc, W)
     } else {
         nc <- W
         nr <- max(1L, as.integer(budget %/% ((W + 2 * pad) * bytes_per_px)))
+        nr <- align(nr)
         # a block much thinner than its halo would re-read the halo many times
         nr <- min(H, max(nr, 4L * pad))
     }
@@ -502,14 +729,28 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     H <- terra::nrow(x)
     W <- terra::ncol(x)
     pad <- attr(blocks, "pad")
-    # rd: a layer reader (.px_layer_reader), so a block's read transient is
-    # one layer's, not every layer's
+    io <- attr(blocks, "io")
+    by_layer <- !identical(io$read, "block")
+    # rd: a reader; per layer (.px_layer_reader) when layers are stored
+    # apart, so a block's read transient is one layer's, else one read
+    open_reader <- function(r) {
+        if (by_layer) return(.px_layer_reader(r))
+        terra::readStart(r)
+        list(x = r, layers = NULL)
+    }
+    stop_reader <- function(rd) {
+        if (by_layer) return(.px_layer_reader_stop(rd))
+        try(terra::readStop(rd$x), silent = TRUE)
+    }
+    read_window <- function(rd) {
+        if (by_layer) function(x, w) .px_read_layers(rd, w) else
+            .px_read_window
+    }
     one <- function(rd, i) {
         b <- blocks[i, ]
         # the block with its halo, borders replicated past the image
         v <- .px_read_replicate(rd$x, c(b[["c0"]] - pad, b[["c1"]] + pad,
-            b[["r0"]] - pad, b[["r1"]] + pad),
-            read = function(x, w) .px_read_layers(rd, w))
+            b[["r0"]] - pad, b[["r1"]] + pad), read = read_window(rd))
         p <- list(v = v, nrow = b[["r1"]] - b[["r0"]] + 1L + 2L * pad,
             ncol = b[["c1"]] - b[["c0"]] + 1L + 2L * pad)
         ctx <- list(nrow = p$nrow, ncol = p$ncol, pad = pad, H = H, W = W,
@@ -517,14 +758,23 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
             c0 = b[["c0"]], c1 = b[["c1"]])
         fun(p$v, ctx, .ra_core_index(p$nrow, p$ncol, pad))
     }
-    if (!parallel) {
-        rd <- .px_layer_reader(x)
-        on.exit(.px_layer_reader_stop(rd), add = TRUE)
+    # one process (stream, or tiles on one worker): open the reader once
+    if (!parallel || identical(io$workers, 1L)) {
+        rd <- open_reader(x)
+        on.exit(stop_reader(rd), add = TRUE)
         return(lapply(seq_len(nrow(blocks)), function(i) one(rd, i)))
     }
+    main_pid <- Sys.getpid()
     worker <- function(i) {
-        rd <- .px_layer_reader(rasterFromSpec(src))
-        on.exit(.px_layer_reader_stop(rd), add = TRUE)
+        # a worker process gets its own bounded cache and share of threads
+        if (Sys.getpid() != main_pid && !is.null(io)) {
+            if (!is.null(io$cache_mb)) terra::gdalCache(io$cache_mb)
+            if (!is.null(io$threads)) {
+                terra::setGDALconfig("GDAL_NUM_THREADS", io$threads)
+            }
+        }
+        rd <- open_reader(rasterFromSpec(src))
+        on.exit(stop_reader(rd), add = TRUE)
         one(rd, i)
     }
     do.call(.par_lapply, c(
@@ -597,12 +847,13 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     )
 }
 
-# Bound GDAL's block cache (default: 5% of RAM per process, which written
-# blocks fill) for the rest of the calling function, then restore it.
+# Set GDAL's block cache to `mb` (default: 5% of RAM per process, which
+# decoded and written blocks fill) for the rest of the calling function,
+# then restore it.
 .ra_gdal_cache <- function(mb, envir = parent.frame()) {
     if (is.null(mb)) return(invisible())
     old <- terra::gdalCache()
-    if (!is.finite(old) || old <= mb) return(invisible())
+    if (!is.finite(old) || old == mb) return(invisible())
     terra::gdalCache(mb)
     do.call(on.exit, list(substitute(terra::gdalCache(OLD), list(OLD = old)),
         add = TRUE), envir = envir)
@@ -747,11 +998,17 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 # they can run in parallel on an image large enough to amortise them (mifr's
 # measured crossover is ~15 Mpx). Memory does not decide it: both routes are
 # bounded by memory_gb.
-.ra_auto_route <- function(filename, workers, pixels) {
+.ra_auto_route <- function(filename, workers, pixels, row_fits = TRUE) {
     if (!is.null(filename)) {
         vrt <- grepl("\\.vrt$", filename, ignore.case = TRUE)
         return(list(route = if (vrt) "tiles" else "stream",
             reason = "filename extension"))
+    }
+    if (!isTRUE(row_fits)) {
+        return(list(route = "tiles", reason = paste(
+            "a stream run would need a GDAL cache larger than memory_gb",
+            "(rows of source and output tiles); tiles decode and write each",
+            "tile once")))
     }
     min_px <- getOption("tilework.tiles_min_px", 15e6)
     if (workers > 1L && pixels >= min_px) {
