@@ -263,3 +263,15 @@ test_that("the auto tiles route gives the stream route's values", {
     expect_identical(t$route, "tiles")
     expect_equal(terra::values(t$raster), terra::values(s$raster))
 })
+
+test_that(".ra_cast truncates in-range doubles and clips the rest", {
+    v <- matrix(c(1.7, -0.2, 65535, 2.9), 2, dimnames = list(NULL, c("a", "b")))
+    o <- tilework:::.ra_cast(v, "INT2U")
+    expect_type(o, "integer")
+    expect_identical(o, matrix(c(1L, 0L, 65535L, 2L), 2,
+        dimnames = list(NULL, c("a", "b"))))
+    w <- matrix(c(-3.5, 1e6, 7.2, 4), 2)
+    expect_identical(tilework:::.ra_cast(w, "INT2U"),
+        matrix(c(0L, 65535L, 7L, 4L), 2))
+    expect_identical(tilework:::.ra_cast(v, "FLT4S"), v)
+})
