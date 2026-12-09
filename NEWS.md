@@ -1,5 +1,9 @@
 # tilework (development version)
 
+## Faster, smaller streaming writes (1.0.0.9007)
+
+* `rasterApply()` compresses with all CPUs by default (`NUM_THREADS=ALL_CPUS` in `gdal`) and bounds GDAL's block cache to `getOption("tilework.gdal_cache_mb", 512)` MB while it runs (GDAL's default is 5% of RAM per process). Block ranges skip their NA-free copy, and in-range blocks cast to an integer datatype in one copy. On a 33-channel 8192 x 8192 COMET core, autofluorescence subtraction went from 220 s and a 13.7 GB peak footprint to 115 s and 7.2 GB (`memory_gb = 1`: 152 s, 2.6 GB).
+
 ## Automatic route (1.0.0.9007)
 
 * `rasterApply(route = "auto")` without a `filename` picks the `"tiles"` route only when there is more than one parallel worker and the image has at least `getOption("tilework.tiles_min_px", 15e6)` pixels, else `"stream"`. Both routes are bounded by `memory_gb`; tiles only pay off in parallel. A given `filename` or `route` still decides.

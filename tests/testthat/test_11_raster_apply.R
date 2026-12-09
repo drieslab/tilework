@@ -275,3 +275,22 @@ test_that(".ra_cast truncates in-range doubles and clips the rest", {
         matrix(c(0L, 65535L, 7L, 4L), 2))
     expect_identical(tilework:::.ra_cast(v, "FLT4S"), v)
 })
+
+test_that("rasterApply bounds the GDAL cache while it runs, then restores it", {
+    old <- terra::gdalCache()
+    on.exit(terra::gdalCache(old), add = TRUE)
+    terra::gdalCache(2000)
+    seen <- NA
+    op <- pixelOp("peek", function(v, ctx) {
+        seen <<- terra::gdalCache()
+        v
+    })
+    r <- terra::rast(nrows = 10, ncols = 10, vals = 1:100)
+    oo <- options(tilework.gdal_cache_mb = 64)
+    on.exit(options(oo), add = TRUE)
+    rasterApply(r, op, route = "stream")
+    expect_equal(seen, 64)
+    expect_equal(terra::gdalCache(), 2000)
+    expect_identical(tilework:::.ra_range(c(3L, NA, 1L)), c(1, 3))
+    expect_identical(tilework:::.ra_range(c(2.5, 1)), c(1, 2.5))
+})
