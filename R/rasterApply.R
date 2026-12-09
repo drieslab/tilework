@@ -252,7 +252,10 @@ pixelOpLayers <- function(op, layers) {
 #' @param memory_gb numeric. Memory budget for a block: row blocks of the
 #'   `"stream"` route are sized to it, and tiles of the `"tiles"` route
 #'   (per worker) are kept within it.
-#' @param gdal character. GDAL creation options for the GeoTIFF(s).
+#' @param gdal character. GDAL creation options for the GeoTIFF(s). The
+#'   default compresses with all CPUs. While writing, GDAL's block cache is
+#'   bounded to `getOption("tilework.gdal_cache_mb", 512)` MB (GDAL's own
+#'   default is 5% of RAM, per process); `NULL` leaves it as it is.
 #' @param stats optional list with the reduced statistics of each op, as
 #'   returned by an earlier call. Ops with a non-`NULL` entry skip their
 #'   statistics pass.
@@ -294,8 +297,8 @@ pixelOpLayers <- function(op, layers) {
 rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     route = c("auto", "stream", "tiles"), datatype = "FLT4S",
     tile_size = 1024L, memory_gb = getOption("tilework.memory_gb", 4),
-    gdal = c("COMPRESS=DEFLATE", "TILED=YES", "BLOCKXSIZE=512",
-        "BLOCKYSIZE=512", "BIGTIFF=IF_SAFER"),
+    gdal = c("COMPRESS=DEFLATE", "NUM_THREADS=ALL_CPUS", "TILED=YES",
+        "BLOCKXSIZE=512", "BLOCKYSIZE=512", "BIGTIFF=IF_SAFER"),
     stats = NULL, parallel_params = list(), overwrite = TRUE,
     dry_run = FALSE) {
     route <- match.arg(route)
@@ -386,6 +389,7 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     }
 
     dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+    .ra_gdal_cache(getOption("tilework.gdal_cache_mb", 512))
     proc <- .ra_process_block(ops, stats_out, datatype)
     res <- if (route == "tiles") {
         .ra_write_tiles(x, src, blocks, proc, filename, datatype, gdal,
@@ -535,7 +539,7 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 .ra_cast <- function(v, datatype) {
     rng <- .ra_int_range(datatype)
     if (is.null(rng) || !length(v)) return(v)
-    r <- suppressWarnings(range(v, na.rm = TRUE))
+    r <- .ra_range(v)
     if (r[[1L]] >= rng[[1L]] && r[[2L]] <= rng[[2L]]) {
         # in range: no clipping. Converting to integer truncates toward zero
         # in one copy (trunc(pmin(pmax())) would make three of the block).
@@ -559,10 +563,19 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
     if (!nrow(v)) {
         return(list(min = rep(NA_real_, ncol(v)), max = rep(NA_real_, ncol(v))))
     }
-    r <- suppressWarnings(vapply(seq_len(ncol(v)), function(j) {
-        range(v[, j], na.rm = TRUE)
-    }, numeric(2L)))
+    r <- vapply(seq_len(ncol(v)), function(j) .ra_range(v[, j]),
+        numeric(2L))
     list(min = r[1L, ], max = r[2L, ])
+}
+
+# range(x, na.rm = TRUE) without its NA-free copy of x when there are no NAs
+# (min() and max() do not copy); c(Inf, -Inf) when x has no values
+.ra_range <- function(x) {
+    if (!anyNA(x)) {
+        if (!length(x)) return(c(Inf, -Inf))
+        return(as.numeric(c(min(x), max(x))))
+    }
+    suppressWarnings(as.numeric(range(x, na.rm = TRUE)))
 }
 
 .ra_merge_ranges <- function(rngs) {
@@ -570,6 +583,18 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
         min = Reduce(pmin, lapply(rngs, `[[`, "min")),
         max = Reduce(pmax, lapply(rngs, `[[`, "max"))
     )
+}
+
+# Bound GDAL's block cache (default: 5% of RAM per process, which written
+# blocks fill) for the rest of the calling function, then restore it.
+.ra_gdal_cache <- function(mb, envir = parent.frame()) {
+    if (is.null(mb)) return(invisible())
+    old <- terra::gdalCache()
+    if (!is.finite(old) || old <= mb) return(invisible())
+    terra::gdalCache(mb)
+    do.call(on.exit, list(substitute(terra::gdalCache(OLD), list(OLD = old)),
+        add = TRUE), envir = envir)
+    invisible()
 }
 
 # per-block work shared by both writers: run the chain, crop the halo, cast
