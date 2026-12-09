@@ -294,3 +294,18 @@ test_that("rasterApply bounds the GDAL cache while it runs, then restores it", {
     expect_identical(tilework:::.ra_range(c(3L, NA, 1L)), c(1, 3))
     expect_identical(tilework:::.ra_range(c(2.5, 1)), c(1, 2.5))
 })
+
+test_that("rasterApply decodes with GDAL threads unless set, and writes band-interleaved", {
+    skip_if(nzchar(terra::getGDALconfig("GDAL_NUM_THREADS")[[1L]]))
+    seen <- NA
+    op <- pixelOp("peek", function(v, ctx) {
+        seen <<- terra::getGDALconfig("GDAL_NUM_THREADS")[[1L]]
+        v
+    })
+    r <- terra::rast(nrows = 10, ncols = 10, nlyrs = 2, vals = 1:200)
+    f <- tempfile(fileext = ".tif")
+    rasterApply(r, op, filename = f, route = "stream")
+    expect_identical(seen, "ALL_CPUS")
+    expect_identical(terra::getGDALconfig("GDAL_NUM_THREADS")[[1L]], "")
+    expect_true(any(grepl("INTERLEAVE=BAND", terra::describe(f))))
+})
