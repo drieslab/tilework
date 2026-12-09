@@ -535,9 +535,16 @@ rasterApply <- function(x, ops, filename = NULL, layers = NULL,
 .ra_cast <- function(v, datatype) {
     rng <- .ra_int_range(datatype)
     if (is.null(rng) || !length(v)) return(v)
-    if (is.integer(v)) {
-        r <- suppressWarnings(range(v, na.rm = TRUE))
-        if (r[[1L]] >= rng[[1L]] && r[[2L]] <= rng[[2L]]) return(v)
+    r <- suppressWarnings(range(v, na.rm = TRUE))
+    if (r[[1L]] >= rng[[1L]] && r[[2L]] <= rng[[2L]]) {
+        # in range: no clipping. Converting to integer truncates toward zero
+        # in one copy (trunc(pmin(pmax())) would make three of the block).
+        if (is.integer(v)) return(v)
+        if (rng[[2L]] <= .Machine$integer.max) {
+            storage.mode(v) <- "integer"
+            return(v)
+        }
+        return(trunc(v))
     }
     d <- dim(v)
     dn <- dimnames(v)
